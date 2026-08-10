@@ -1,0 +1,20 @@
+.env
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# SQLite database + WAL sidecar files
+*.db
+*.db-shm
+*.db-wal
+
+# Regenerable embedding cache
+data/faq_vectors.json
+
+scratch/*
+
+# Internal planning / backlog
+docs/plan/

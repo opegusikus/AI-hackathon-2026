@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Tsunagi — AI一次対応</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>📞</text></svg>">
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <div id="app">
+    <header id="topbar">
+      <div class="brand">つなぎ<span>TSUNAGI</span></div>
+      <div class="callmeta">
+        <span id="callStatus" class="status-idle">待機中</span>
+        <span id="callId" class="mono">—</span>
+      </div>
+    </header>
+
+    <div id="banner" class="hidden"></div>
+
+    <main id="grid">
+      <!-- Left: conversation -->
+      <section id="left" class="panel">
+        <h2>会話 <span class="hint">お客様 / AI</span></h2>
+        <div id="transcript"></div>
+      </section>
+
+      <!-- Right: trace (top) + cost (bottom), swapped for the operator card on end -->
+      <section id="right">
+        <div id="rightPanels">
+          <div id="tracePanel" class="panel">
+            <h2>モデルトレース <span class="hint">最新が上</span></h2>
+            <div id="trace"></div>
+          </div>
+          <div id="costPanel" class="panel">
+            <div class="cost-main">
+              <div class="cost-yen" id="costYen">¥0.00</div>
+              <div class="cost-usd" id="costUsd">$0.000000</div>
+            </div>
+            <div class="cost-sub">
+              <div><span id="turnCount">0</span><label>ターン</label></div>
+              <div><span id="elapsed">0:00</span><label>経過時間</label></div>
+            </div>
+          </div>
+        </div>
+        <div id="operatorCard" class="panel hidden"></div>
+      </section>
+    </main>
+
+    <footer id="controls">
+      <button id="talk">押して話す（スペース）</button>
+      <div id="meter" title="入力レベル"><div id="meterBar"></div></div>
+      <button id="end" class="secondary">通話終了</button>
+      <button id="reset" class="secondary hidden">新しい通話</button>
+      <audio id="player"></audio>
+    </footer>
+  </div>
+
+  <script src="/app.js"></script>
+</body>
+</html>

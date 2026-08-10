@@ -1,0 +1,7 @@
+openai>=1.40
+python-dotenv>=1.0
+requests>=2.31
+fastapi>=0.110
+uvicorn>=0.29
+python-multipart>=0.0.9
+pyyaml>=6.0

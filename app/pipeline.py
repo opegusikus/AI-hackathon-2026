@@ -1,0 +1,418 @@
+"""
+Turn orchestration: one caller utterance -> up to a few logged LLM calls ->
+a structured turn result (transcript, intent, reply text, reply audio, cost).
+
+Pipeline order (T-03):
+  asr_intent  -> real  (audio -> transcript + intent + slots + confidence)
+  guard       -> stub  (returns ALLOW; real screen in T-07)
+  retrieve    -> stub  (returns []; real RAG in T-05)
+  reply       -> real  (Japanese call-centre reply, or a polite escalation)
+  tts         -> real  (reply text -> WAV bytes -> base64)
+
+Conversation state is in-memory, keyed by call_id, and dies with the process.
+Only the ledger and (later) the handoff brief persist.
+"""
+
+import asyncio
+import base64
+import json
+import re
+
+from app import faq, guard, ledger
+from app.llm import call_llm
+
+# --- model + tuning constants --------------------------------------------
+
+ASR_MODEL = "google/gemini-2.5-flash-lite"
+# Reply default is flash-lite: clean, ~1.6s, zero reasoning — no truncation leak,
+# and it embodies the criterion-#6 "cheapest model that's good enough" thesis.
+# gemini-3.6-flash stays wired as the failover model AND is the "before" tier in
+# the T-08 cost A/B (its heavy reasoning is the waste that slide exists to show).
+REPLY_MODEL = "google/gemini-2.5-flash-lite"
+REPLY_FALLBACK = "google/gemini-3.6-flash"
+REPLY_QUALITY_MODEL = "google/gemini-3.6-flash"  # for the T-08 experiment / future low-confidence escalation
+REPLY_MAX_TOKENS = 512
+# TTS: openai/gpt-4o-mini-tts is PRIMARY. Gemini TTS returns 500 not-implemented
+# through OrcaRouter (see scratch/FINDINGS.md), so it is not used here.
+TTS_MODEL = "openai/gpt-4o-mini-tts"
+TTS_VOICE = "alloy"
+
+INTENT_VOCAB = {"reschedule", "faq_aircon", "faq_boxes", "faq_pricing", "other"}
+CONFIDENCE_THRESHOLD = 0.5  # below this -> escalate rather than answer
+# On a very confident FAQ match we skip the reply LLM entirely and speak the
+# canned YAML answer: zero reply cost + latency, and deterministically correct.
+FAQ_DIRECT_THRESHOLD = 0.85
+# Toggled off by the T-08 experiment to measure the naive baseline (always call
+# the reply model, even on a confident FAQ hit).
+FAQ_DIRECT_ENABLED = True
+
+ASR_INTENT_INSTRUCTION = (
+    "あなたは音声の文字起こしと意図分類を行うAPIです。"
+    "添付の音声には、コールセンターに電話をかけてきた『お客様』の発話が入っています。\n"
+    "【最重要・文字起こしの規則】\n"
+    "・お客様が実際に発した言葉だけを、話された言語のまま忠実に書き起こしてください。\n"
+    "・翻訳・言い換え・要約・存在しない語句の補完は禁止です。\n"
+    "・オペレーター側の応答や挨拶(「お電話ありがとうございます」等)を生成してはいけません。"
+    "transcript にはお客様の発話のみを入れます。\n"
+    "・英語など日本語以外の場合も、その言語のまま書き起こしてください。\n"
+    "・数字(電話番号など)は必ず算用数字で書き起こしてください(例: 090-1234-5678)。\n"
+    "・録音の再生位置を示すタイムスタンプや時間コード(例: 00:00 00:01 のような"
+    "連続した表記)を出力してはいけません。音声の内容だけを書き起こします。"
+    "ただし、お客様が希望日時を話した場合は、その言葉のまま(例:「来週の土曜日の午後」)"
+    "書き起こしてください。\n"
+    "・聞き取れない/不明瞭/無音の場合は、聞こえたままを短く書き(不明なら空文字)、"
+    "confidence を低くしてください。推測で文章を作らないでください。\n"
+    "【意図分類】intent は次のいずれか一つ: "
+    "reschedule(見積もり日程の変更), faq_aircon(エアコンの取り外し・取り付け), "
+    "faq_boxes(ダンボールの数量・支給), faq_pricing(料金・追加料金), "
+    "other(それ以外・不明・日本語以外)。\n"
+    "confidence は文字起こしと意図分類の自信度を 0.0〜1.0 で(不明瞭なら低く)。\n"
+    "次の厳密なJSONのみを返してください。マークダウンや説明文は一切禁止です:\n"
+    '{"transcript": "お客様の発話", "intent": "上記のいずれか", '
+    '"slots": {"name": null, "phone": null, "date": null}, "confidence": 0.0}'
+)
+
+# Spoken when the ASR clearly failed (e.g. emitted audio timestamps instead of
+# transcribing) — a polite ask-to-repeat, no downstream LLM calls.
+ASR_RETRY_MESSAGE = (
+    "申し訳ございません。お電話が少し遠いようで、うまく聞き取れませんでした。"
+    "恐れ入りますが、もう一度お願いできますでしょうか。"
+)
+
+REPLY_SYSTEM = (
+    "あなたは熊本の引越し会社のコールセンターの、丁寧なAIオペレーターです。"
+    "常に丁寧な敬語で、簡潔に2〜3文以内で応答してください。\n"
+    "料金・サービス内容・条件などの一般的なご案内は、"
+    "提供された情報に基づいて具体的に(金額も含めて)積極的にお答えください。\n"
+    "重要な制約: ただし、予約や見積もりの確定・変更・キャンセル、"
+    "特別な割引の約束など、後戻りできない対応は一切できません。"
+    "そのような確約を求められた場合のみ、担当者より折り返しご連絡する旨をお伝えください。"
+)
+
+REPLY_GROUNDING_NOTE = (
+    "\n次のFAQ情報を使って、お客様のご質問に具体的に(金額や条件も含めて)お答えください。"
+    "回答はFAQの内容に忠実に、簡潔な敬語でまとめてください。"
+    "FAQに全く該当がない場合のみ、担当者より折り返す旨をお伝えください。創作は禁止です。\n"
+    "【FAQ】\n"
+)
+
+# --- in-memory conversation state ----------------------------------------
+
+_STATE: dict[str, dict] = {}
+
+
+def init_state(call_id: str) -> dict:
+    _STATE[call_id] = {
+        "call_id": call_id,
+        "turns": [],   # [{"role": "caller"|"agent", "text": str}]
+        "turn_index": 0,
+        "intent": None,
+        "slots": {"name": None, "phone": None, "date": None},
+        "resolved": False,
+    }
+    return _STATE[call_id]
+
+
+def get_state(call_id: str) -> dict:
+    return _STATE.get(call_id) or init_state(call_id)
+
+
+# --- stubs (replaced in later tickets) -----------------------------------
+
+def should_escalate(intent: str, confidence: float, has_faq_context: bool) -> bool:
+    """Escalate (hand off, never confirm) when we cannot or must not answer:
+    unknown/action intents, low ASR confidence, or an FAQ-type question with no
+    confident match. Pure + deterministic so the boundary rule is testable."""
+    is_faq_intent = intent in {"faq_aircon", "faq_boxes", "faq_pricing"}
+    return (
+        intent in {"other", "reschedule"}
+        or confidence < CONFIDENCE_THRESHOLD
+        or (is_faq_intent and not has_faq_context)
+    )
+
+
+def _format_traces(traces: list[dict]) -> list[dict]:
+    return [
+        {"stage": t["stage"], "model": t["requested_model"],
+         "ms": t["latency_ms"], "usd": round(t["cost_usd"], 6)}
+        for t in traces
+    ]
+
+
+def _turn_response(call_id, turn_index, transcript, intent, reply_text,
+                   reply_audio_b64, escalated, traces, *, blocked=False,
+                   ended=False, budget_reason=None) -> dict:
+    resp = {
+        "call_id": call_id,
+        "turn_index": turn_index,
+        "transcript": transcript,
+        "intent": intent,
+        "reply_text": reply_text,
+        "reply_audio_b64": reply_audio_b64,
+        "escalated": escalated,
+        "blocked": blocked,
+        "ended": ended,
+        "trace": _format_traces(traces),
+        "turn_cost_usd": round(sum(t["cost_usd"] for t in traces), 6),
+        "call_cost_usd": round(ledger.recompute_call_totals(call_id), 6),
+    }
+    if budget_reason:
+        resp["budget_reason"] = budget_reason
+    return resp
+
+
+def _escalation_note(state: dict, intent: str) -> str:
+    """B1 — active info-gathering. An escalation must not dead-end: drive the
+    conversation to collect the slots a human will need to call back, asking only
+    for what we don't already have."""
+    slots = state.get("slots", {}) or {}
+    need = []
+    if not slots.get("name"):
+        need.append("お名前")
+    if not slots.get("phone"):
+        need.append("折り返し先のお電話番号")
+    if intent == "reschedule" and not slots.get("date"):
+        need.append("ご希望の新しい日程")
+    if need:
+        return (
+            "\nこの件はその場では対応できないため、担当者が折り返しご連絡します。"
+            "折り返しのために、次のうちまだ伺っていない項目のみを丁寧にお尋ねください: "
+            + "、".join(need)
+            + "。一度に全ては尋ねず、自然な会話で確認してください。"
+        )
+    return (
+        "\n必要な情報は伺えました。担当者より折り返しご連絡する旨を丁寧にお伝えし、"
+        "他にご不明点がないか確認してください。"
+    )
+
+
+def _direct_reply_trace() -> dict:
+    """Synthetic trace row for a reply served straight from the FAQ YAML — no LLM
+    call, so no ledger row and zero cost. Surfaced in the demo trace as the win
+    it is (a confident FAQ hit that never touched a reply model)."""
+    return {
+        "stage": "reply", "requested_model": "faq/direct (no LLM)",
+        "served_model": "faq/direct", "prompt_tokens": 0, "completion_tokens": 0,
+        "reasoning_tokens": 0, "cached_tokens": 0, "cost_usd": 0.0,
+        "latency_ms": 0, "status": 200, "attempt": 1, "error": None,
+        "finish_reason": "faq_direct",
+    }
+
+
+# (retrieve is now real — see app/faq.py, wired into process_turn below.)
+
+
+# --- JSON parsing helpers ------------------------------------------------
+
+_TIMESTAMP_TOKEN = re.compile(r"\b\d{1,2}:\d{2}\b")
+
+
+def _looks_like_timestamps(text: str) -> bool:
+    """True when the transcript is really a run of audio timestamps (the
+    gemini failure mode: '00:00 00:01 00:02 …'), not content. Requires ≥3 time
+    tokens AND almost nothing else, so a caller saying a real time (「午後3時」,
+    or even '15:00から16:00') is NOT flagged."""
+    if not text:
+        return False
+    if len(_TIMESTAMP_TOKEN.findall(text)) < 3:
+        return False
+    remainder = _TIMESTAMP_TOKEN.sub("", text)
+    remainder = re.sub(r"[\s　、。,.-]", "", remainder)
+    return len(remainder) <= 4
+
+
+def _extract_json(text: str) -> dict:
+    """Parse a JSON object out of a model reply, tolerating markdown fences and
+    surrounding prose."""
+    if not text:
+        raise ValueError("empty model response")
+    t = text.strip()
+    t = re.sub(r"^```(?:json)?", "", t).strip()
+    t = re.sub(r"```$", "", t).strip()
+    try:
+        return json.loads(t)
+    except json.JSONDecodeError:
+        m = re.search(r"\{.*\}", t, re.DOTALL)
+        if m:
+            return json.loads(m.group(0))
+        raise
+
+
+# --- pipeline stages -----------------------------------------------------
+
+async def _asr_intent(call_id, turn_index, audio_b64, audio_format, traces):
+    """Audio -> {transcript, intent, slots, confidence}. One LLM call, retried
+    once with a JSON-only reminder on parse failure."""
+    instruction = ASR_INTENT_INSTRUCTION
+    last_text = ""
+    for attempt in range(2):
+        content = [
+            {"type": "text", "text": instruction},
+            {"type": "input_audio", "input_audio": {"data": audio_b64, "format": audio_format}},
+        ]
+        resp, trace = await asyncio.to_thread(
+            call_llm, "asr_intent", ASR_MODEL,
+            call_id=call_id, turn_index=turn_index,
+            messages=[{"role": "user", "content": content}],
+        )
+        traces.append(trace)
+        last_text = resp.choices[0].message.content or ""
+        try:
+            data = _extract_json(last_text)
+            intent = data.get("intent", "other")
+            if intent not in INTENT_VOCAB:
+                intent = "other"
+            return {
+                "transcript": (data.get("transcript") or "").strip(),
+                "intent": intent,
+                "slots": data.get("slots") or {},
+                "confidence": float(data.get("confidence", 0.0) or 0.0),
+            }
+        except (ValueError, json.JSONDecodeError):
+            instruction = ASR_INTENT_INSTRUCTION + (
+                "\n重要: 有効なJSONオブジェクトのみを返してください。"
+                "説明文やマークダウンは絶対に含めないでください。"
+            )
+    # Both attempts failed to parse — degrade gracefully to an escalation.
+    return {"transcript": last_text.strip(), "intent": "other", "slots": {}, "confidence": 0.0}
+
+
+async def _reply(call_id, turn_index, state, intent, faq_context, escalated, traces):
+    """Generate the Japanese reply: grounded in FAQ context when answering, or a
+    polite escalation that actively collects missing caller info. Never both."""
+    system = REPLY_SYSTEM
+    if escalated or not faq_context:
+        system += _escalation_note(state, intent)
+    else:
+        system += REPLY_GROUNDING_NOTE + "\n\n".join(faq_context)
+
+    messages = [{"role": "system", "content": system}]
+    for t in state["turns"]:
+        role = "user" if t["role"] == "caller" else "assistant"
+        messages.append({"role": role, "content": t["text"]})
+
+    resp, trace = await asyncio.to_thread(
+        call_llm, "reply", REPLY_MODEL,
+        call_id=call_id, turn_index=turn_index, fallback_model=REPLY_FALLBACK,
+        messages=messages, max_tokens=REPLY_MAX_TOKENS,
+    )
+    traces.append(trace)
+    # Truncation guard: if the reply hit the token ceiling (a reasoning-heavy
+    # model can do this and leak its English planning text), retry once with a
+    # much larger budget so a fragment never reaches the caller.
+    if trace.get("finish_reason") == "length":
+        resp, trace = await asyncio.to_thread(
+            call_llm, "reply", REPLY_MODEL,
+            call_id=call_id, turn_index=turn_index, fallback_model=REPLY_FALLBACK,
+            messages=messages, max_tokens=REPLY_MAX_TOKENS * 4,
+        )
+        traces.append(trace)
+    return (resp.choices[0].message.content or "").strip()
+
+
+async def _tts(call_id, turn_index, text, traces) -> str:
+    """Reply text -> WAV bytes -> base64 string."""
+    resp, trace = await asyncio.to_thread(
+        call_llm, "tts", TTS_MODEL,
+        call_id=call_id, turn_index=turn_index, endpoint="speech",
+        input=text, voice=TTS_VOICE, response_format="wav",
+    )
+    traces.append(trace)
+    return base64.b64encode(resp.content).decode("ascii")
+
+
+# --- public entry point --------------------------------------------------
+
+async def process_turn(call_id: str, audio_bytes: bytes, audio_format: str = "wav") -> dict:
+    """Run one caller turn end to end. Returns the Stage-2 turn JSON."""
+    state = get_state(call_id)
+    turn_index = state["turn_index"]
+    traces: list[dict] = []
+
+    # 0) budget caps — end the call politely on breach (denial-of-wallet guard).
+    ok, reason = guard.check_budgets(call_id, state)
+    if not ok:
+        reply_text = guard.BUDGET_CLOSING
+        reply_audio_b64 = await _tts(call_id, turn_index, reply_text, traces)
+        ledger.log_turn(call_id, turn_index, caller_text=None,
+                        agent_text=reply_text, intent="budget", escalated=True)
+        state["turn_index"] = turn_index + 1
+        return _turn_response(call_id, turn_index, "", "budget", reply_text,
+                              reply_audio_b64, True, traces,
+                              ended=True, budget_reason=reason)
+
+    audio_b64 = base64.b64encode(audio_bytes).decode("ascii")
+
+    # 1) ASR + intent
+    asr = await _asr_intent(call_id, turn_index, audio_b64, audio_format, traces)
+    transcript = asr["transcript"]
+    intent = asr["intent"]
+    confidence = asr["confidence"]
+
+    # 1b) ASR-failure guard: gemini sometimes emits audio timestamps ("00:00
+    #     00:01 …") instead of transcribing spoken digits. Don't store or act on
+    #     garbage — ask the caller to repeat (no guard/retrieve/reply calls).
+    if _looks_like_timestamps(transcript):
+        reply_audio_b64 = await _tts(call_id, turn_index, ASR_RETRY_MESSAGE, traces)
+        ledger.log_turn(call_id, turn_index, caller_text=None,
+                        agent_text=ASR_RETRY_MESSAGE, intent="unclear", escalated=True)
+        state["turn_index"] = turn_index + 1
+        return _turn_response(call_id, turn_index, "", "unclear",
+                              ASR_RETRY_MESSAGE, reply_audio_b64, True, traces)
+
+    # 2) guard — real prompt-injection / abuse screen on the transcript.
+    verdict, guard_trace = await asyncio.to_thread(
+        guard.screen, transcript, call_id=call_id, turn_index=turn_index,
+    )
+    if guard_trace:
+        traces.append(guard_trace)
+    blocked = verdict["verdict"] == "BLOCK"
+
+    # record the caller turn (raw, in-memory) + accumulate slots
+    state["turns"].append({"role": "caller", "text": transcript})
+    state["intent"] = intent
+    for k, v in (asr.get("slots") or {}).items():
+        if k in state["slots"] and v:
+            state["slots"][k] = v
+
+    if blocked:
+        # Skip retrieve + reply entirely — the blocked path is cheaper than the
+        # normal path (ties #7 to #6) and gives no injection surface.
+        reply_text = guard.BLOCK_REFUSAL
+        escalated = True
+    else:
+        # 3) retrieve (real RAG)
+        faq_hits, retrieve_trace = await asyncio.to_thread(
+            faq.search, transcript, 3, call_id=call_id, turn_index=turn_index,
+        )
+        if retrieve_trace:
+            traces.append(retrieve_trace)
+        faq_context = [f"Q: {e['q']}\nA: {e['a']}" for e, _score in faq_hits]
+        top_score = faq_hits[0][1] if faq_hits else 0.0
+        escalated = should_escalate(intent, confidence, bool(faq_context))
+
+        # 4) reply — confident FAQ hit speaks the canned YAML (no LLM); otherwise
+        #    a grounded LLM reply or a polite, slot-gathering escalation.
+        if FAQ_DIRECT_ENABLED and not escalated and faq_hits and top_score >= FAQ_DIRECT_THRESHOLD:
+            reply_text = faq_hits[0][0]["a"]
+            traces.append(_direct_reply_trace())
+        else:
+            reply_text = await _reply(
+                call_id, turn_index, state, intent,
+                [] if escalated else faq_context, escalated, traces,
+            )
+    state["turns"].append({"role": "agent", "text": reply_text})
+
+    # 5) tts
+    reply_audio_b64 = await _tts(call_id, turn_index, reply_text, traces)
+
+    # persist the turn — caller text is PII-masked before it touches the DB.
+    ledger.log_turn(
+        call_id, turn_index, caller_text=guard.mask_pii(transcript),
+        agent_text=reply_text, intent=intent, confidence=confidence,
+        escalated=escalated,
+    )
+    state["turn_index"] = turn_index + 1
+
+    return _turn_response(call_id, turn_index, transcript, intent, reply_text,
+                          reply_audio_b64, escalated, traces, blocked=blocked)

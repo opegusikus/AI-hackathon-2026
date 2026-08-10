@@ -1,0 +1,146 @@
+/* Tsunagi demo page — dark, high-contrast, projector-friendly.
+   Single screen at 1920x1080, nothing scrolls except the transcript/trace panes. */
+
+:root {
+  --bg: #0b0f1a;
+  --panel: #131a2b;
+  --panel-2: #0f1524;
+  --ink: #eef2ff;
+  --ink-dim: #94a3b8;
+  --line: #24314d;
+  --accent: #38bdf8;
+  --yen: #4ade80;
+  --danger: #f87171;
+  --warn: #fbbf24;
+
+  /* stage colours */
+  --s-guard: #a78bfa;
+  --s-asr_intent: #38bdf8;
+  --s-retrieve: #2dd4bf;
+  --s-reply: #4ade80;
+  --s-tts: #fb923c;
+  --s-briefing: #f472b6;
+
+  --radius: 14px;
+}
+
+* { box-sizing: border-box; }
+html, body { height: 100%; margin: 0; }
+body {
+  background: var(--bg);
+  color: var(--ink);
+  font-family: system-ui, "Segoe UI", "Hiragino Kaku Gothic ProN", "Meiryo", sans-serif;
+  overflow: hidden;
+}
+
+#app { height: 100vh; display: flex; flex-direction: column; padding: 18px 22px; gap: 14px; }
+
+/* ---- top bar ---- */
+#topbar { display: flex; align-items: center; justify-content: space-between; }
+.brand { font-size: 30px; font-weight: 800; letter-spacing: .04em; }
+.brand span { font-size: 16px; color: var(--ink-dim); font-weight: 600; margin-left: 8px; letter-spacing: .18em; }
+.callmeta { display: flex; align-items: center; gap: 14px; font-size: 14px; }
+.mono { font-family: ui-monospace, "Cascadia Code", Consolas, monospace; color: var(--ink-dim); }
+.status-idle, .status-live, .status-ended { padding: 4px 12px; border-radius: 999px; font-weight: 700; font-size: 13px; }
+.status-idle { background: #1e293b; color: var(--ink-dim); }
+.status-live { background: #0e2a1c; color: var(--yen); box-shadow: 0 0 0 1px #14512f inset; }
+.status-ended { background: #2a1214; color: var(--danger); }
+
+/* ---- error banner ---- */
+#banner {
+  background: #2a1214; color: var(--danger); border: 1px solid #7f1d1d;
+  padding: 12px 16px; border-radius: 10px; font-weight: 600;
+}
+.hidden { display: none !important; }
+
+/* ---- main grid ---- */
+#grid { flex: 1; display: grid; grid-template-columns: 60% 40%; gap: 16px; min-height: 0; }
+.panel { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 16px 18px; min-height: 0; display: flex; flex-direction: column; }
+.panel h2 { margin: 0 0 12px; font-size: 15px; text-transform: uppercase; letter-spacing: .1em; color: var(--ink-dim); font-weight: 700; }
+.panel h2 .hint { text-transform: none; letter-spacing: 0; font-weight: 500; font-size: 12px; margin-left: 8px; }
+
+#right { display: flex; flex-direction: column; min-height: 0; }
+#rightPanels { display: flex; flex-direction: column; gap: 16px; flex: 1; min-height: 0; }
+
+/* ---- transcript ---- */
+#transcript { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 14px; padding-right: 6px; }
+.bubble { max-width: 78%; padding: 12px 16px; border-radius: 16px; font-size: 20px; line-height: 1.5; position: relative; animation: pop .18s ease-out; }
+.bubble .ts { display: block; font-size: 11px; color: var(--ink-dim); margin-top: 6px; }
+.bubble.caller { align-self: flex-start; background: #1c2740; border-bottom-left-radius: 4px; }
+.bubble.agent { align-self: flex-end; background: #10331f; border-bottom-right-radius: 4px; }
+.bubble.agent.escalated { background: #33280e; box-shadow: 0 0 0 1px var(--warn) inset; }
+.bubble.agent.blocked { background: #3a1414; box-shadow: 0 0 0 1px var(--danger) inset; }
+.tag.blocked { background: var(--danger); color: #fff; }
+.bubble .tag { display: inline-block; font-size: 11px; font-weight: 700; padding: 2px 8px; border-radius: 999px; margin-bottom: 6px; }
+.tag.escalated { background: var(--warn); color: #1a1206; }
+.tag.intent { background: #1e3a5f; color: var(--accent); }
+@keyframes pop { from { transform: translateY(6px); opacity: 0; } to { transform: none; opacity: 1; } }
+
+/* ---- trace ---- */
+#tracePanel { flex: 1; min-height: 0; }
+#trace { flex: 1; overflow-y: auto; overflow-x: hidden; display: flex; flex-direction: column; gap: 8px; }
+/* Two-line row: [badge ....... latency cost] / [model name]. Keeping the cost on
+   the first line with the model on its own line means the USD number (criterion
+   #6) never clips, at any projector resolution. */
+.trace-row {
+  display: flex; flex-direction: column; gap: 5px; min-width: 0; overflow: hidden;
+  background: var(--panel-2); border: 1px solid var(--line); border-left-width: 4px;
+  border-radius: 10px; padding: 9px 12px; animation: pop .18s ease-out;
+}
+.tr-top { display: flex; align-items: center; justify-content: space-between; gap: 8px 10px; flex-wrap: wrap; }
+.trace-row .badge { font-size: 12px; font-weight: 800; text-transform: uppercase; letter-spacing: .04em; }
+.trace-row .nums { display: flex; align-items: baseline; gap: 14px; flex: none; }
+.trace-row .model { min-width: 0; width: 100%; font-family: ui-monospace, Consolas, monospace; font-size: 12px; color: var(--ink-dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.trace-row .ms { font-variant-numeric: tabular-nums; color: var(--ink-dim); font-size: 14px; white-space: nowrap; }
+.trace-row .usd { font-variant-numeric: tabular-nums; font-weight: 700; font-size: 15px; white-space: nowrap; }
+.stage-guard      { border-left-color: var(--s-guard); }      .stage-guard .badge      { color: var(--s-guard); }
+.stage-asr_intent { border-left-color: var(--s-asr_intent); } .stage-asr_intent .badge { color: var(--s-asr_intent); }
+.stage-retrieve   { border-left-color: var(--s-retrieve); }   .stage-retrieve .badge   { color: var(--s-retrieve); }
+.stage-reply      { border-left-color: var(--s-reply); }      .stage-reply .badge      { color: var(--s-reply); }
+.stage-tts        { border-left-color: var(--s-tts); }        .stage-tts .badge        { color: var(--s-tts); }
+.stage-briefing   { border-left-color: var(--s-briefing); }   .stage-briefing .badge   { color: var(--s-briefing); }
+
+/* ---- cost ---- */
+#costPanel { flex: 0 0 auto; align-items: stretch; }
+.cost-main { display: flex; align-items: baseline; gap: 16px; flex-wrap: wrap; }
+.cost-yen { font-size: 68px; font-weight: 900; color: var(--yen); line-height: 1; font-variant-numeric: tabular-nums; }
+.cost-usd { font-size: 18px; color: var(--ink-dim); font-variant-numeric: tabular-nums; }
+.cost-sub { display: flex; gap: 28px; margin-top: 12px; }
+.cost-sub div { display: flex; flex-direction: column; }
+.cost-sub span { font-size: 26px; font-weight: 800; font-variant-numeric: tabular-nums; }
+.cost-sub label { font-size: 12px; color: var(--ink-dim); text-transform: uppercase; letter-spacing: .08em; }
+.bump { animation: bump .35s ease-out; }
+@keyframes bump { 0% { transform: scale(1); } 40% { transform: scale(1.09); color: #fff; } 100% { transform: scale(1); } }
+
+/* ---- operator card ---- */
+#operatorCard { flex: 1; background: #f6f7fb; color: #0b1020; overflow-y: auto; }
+#operatorCard h2 { color: #334; border-bottom: 2px solid #dfe3ee; padding-bottom: 10px; }
+.oc-row { margin: 10px 0; }
+.oc-label { font-size: 12px; font-weight: 700; color: #667; text-transform: uppercase; letter-spacing: .06em; }
+.oc-value { font-size: 18px; margin-top: 2px; }
+.oc-summary { font-size: 20px; line-height: 1.6; background: #fff; border: 1px solid #e2e6f0; border-radius: 10px; padding: 12px 14px; }
+.oc-urgency { display: inline-block; padding: 3px 12px; border-radius: 999px; font-weight: 800; font-size: 14px; }
+.u-high { background: #fde2e2; color: #b91c1c; } .u-normal { background: #e6effe; color: #1d4ed8; } .u-low { background: #e7f6ec; color: #15803d; }
+.oc-facts { margin: 6px 0 0; padding-left: 20px; } .oc-facts li { font-size: 16px; margin: 4px 0; }
+.oc-note { margin-top: 14px; font-size: 13px; color: #99a; }
+
+/* ---- controls ---- */
+#controls { display: flex; align-items: center; justify-content: center; gap: 20px; }
+#talk {
+  font-size: 22px; font-weight: 800; color: #04121a; background: var(--accent);
+  border: none; border-radius: 999px; padding: 18px 42px; cursor: pointer;
+  transition: transform .08s, background .15s, box-shadow .15s; user-select: none; touch-action: none;
+  min-width: 320px;
+}
+#talk:hover { transform: translateY(-1px); }
+#talk:active { transform: translateY(1px); }
+#talk.recording { background: var(--danger); color: #fff; box-shadow: 0 0 0 6px rgba(248,113,113,.25); animation: pulse 1s infinite; }
+#talk.thinking { background: #334155; color: var(--ink-dim); cursor: progress; }
+#talk:disabled { cursor: not-allowed; }
+@keyframes pulse { 0%,100% { box-shadow: 0 0 0 6px rgba(248,113,113,.25); } 50% { box-shadow: 0 0 0 12px rgba(248,113,113,.10); } }
+
+.secondary { font-size: 15px; font-weight: 700; color: var(--ink); background: #1e293b; border: 1px solid var(--line); border-radius: 999px; padding: 14px 22px; cursor: pointer; }
+.secondary:hover { background: #24324b; }
+
+#meter { width: 140px; height: 12px; background: #1e293b; border-radius: 999px; overflow: hidden; border: 1px solid var(--line); }
+#meterBar { height: 100%; width: 0%; background: linear-gradient(90deg, var(--yen), var(--warn)); transition: width .05s linear; }

@@ -1,0 +1,93 @@
+# FAQ for a small Kumamoto moving (引越し) company. Used for RAG retrieval.
+# Each entry: id, q (customer question), a (answer, polite 敬語), tags.
+# Answers are the ONLY source the reply model may use — do not invent beyond these.
+
+- id: aircon_removal
+  q: エアコンの取り外しや取り付けもお願いできますか
+  a: はい、承っております。エアコンの取り外しは11,000円、取り付けは16,500円からとなります。台数やお部屋の状況により変動する場合がございます。
+  tags: [option, aircon, price]
+
+- id: boxes_supply
+  q: ダンボールは何箱もらえますか。無料ですか
+  a: 標準プランでは無料でダンボールを最大50箱までお渡ししております。追加が必要な場合は1箱110円で承ります。
+  tags: [boxes, supply, price]
+
+- id: boxes_return
+  q: 使い終わったダンボールは回収してもらえますか
+  a: はい、引越し後の空きダンボールは無料で回収に伺います。回収のご希望日はお引越しの際にお伝えください。
+  tags: [boxes, return]
+
+- id: additional_fees
+  q: 追加料金はどんなときにかかりますか。いくらですか
+  a: 基本料金に含まれない作業として、エレベーターのない4階以上の作業、長距離の横持ち、夜間作業などがございます。目安として3,300円から11,000円程度で、事前にお見積もりでご案内いたします。
+  tags: [price, fees]
+
+- id: estimate_free
+  q: 見積もりは無料ですか。訪問してもらえますか
+  a: お見積もりは無料です。ご訪問またはオンラインで承っております。ご希望の日時をお伺いし、担当者が調整いたします。
+  tags: [estimate, schedule, price]
+
+- id: cancellation
+  q: 予約をキャンセルした場合、キャンセル料はかかりますか
+  a: お引越し日の前々日までは無料です。前日は運賃の20%、当日は50%のキャンセル料を申し受けます。日程のご変更はお早めにご相談ください。
+  tags: [cancellation, policy, price]
+
+- id: insurance
+  q: 荷物が壊れたときの補償はありますか
+  a: はい、運送業者貨物賠償責任保険に加入しております。万一の破損・紛失の際は、規定に基づき補償いたします。作業前の状態確認にご協力ください。
+  tags: [insurance, damage, policy]
+
+- id: payment_methods
+  q: 支払い方法は何が使えますか
+  a: 現金、各種クレジットカード、銀行振込、QRコード決済に対応しております。お支払いは作業完了時、または事前振込をお選びいただけます。
+  tags: [payment]
+
+- id: parking
+  q: トラックの駐車スペースがない場合はどうなりますか
+  a: 事前に駐車位置をご相談ください。近隣に駐車ができない場合は、横持ち作業として追加料金が発生することがございます。
+  tags: [parking, access, fees]
+
+- id: piano_large
+  q: ピアノや大型金庫などの重量物も運べますか
+  a: はい、ピアノや大型金庫も専用機材で対応いたします。品目やサイズにより別途料金となりますので、お見積もり時にお申し付けください。
+  tags: [large, piano, price]
+
+- id: seasonal_pricing
+  q: 繁忙期は料金が高くなりますか。安い時期はいつですか
+  a: 3月から4月上旬の繁忙期は料金が高くなる傾向がございます。平日や月の中旬は比較的お安くご案内できます。
+  tags: [price, seasonal, schedule]
+
+- id: packing_service
+  q: 荷造りや荷解きもお願いできますか
+  a: はい、荷造り・荷解きのおまかせプランをご用意しております。食器や衣類の梱包も承ります。料金はお荷物の量により異なります。
+  tags: [option, packing, price]
+
+- id: appliance_water
+  q: 洗濯機や冷蔵庫の水抜きは必要ですか
+  a: 前日までに洗濯機と冷蔵庫の水抜きをお願いしております。方法が分からない場合は、担当者がご案内いたしますのでご安心ください。
+  tags: [appliance, preparation]
+
+- id: disposal
+  q: 不要な家具や家電の処分もしてもらえますか
+  a: 一部の家具・家電の引き取りに対応しております。品目により処分費用が発生いたします。詳細はお見積もり時にご相談ください。
+  tags: [option, disposal, price]
+
+- id: storage
+  q: 荷物を一時的に預かってもらえますか
+  a: はい、一時保管サービスがございます。保管期間と荷量に応じた料金となります。入居日が未定の場合もご相談ください。
+  tags: [option, storage, price]
+
+- id: single_plan
+  q: 単身の引越しプランはありますか
+  a: はい、お荷物の少ない単身のお客様向けプランがございます。専用ボックスでのお預かりや、時間指定なしの割安プランもご用意しております。
+  tags: [plan, single, price]
+
+- id: time_designation
+  q: 引越しの時間帯は指定できますか
+  a: 午前便・午後便のご指定を承っております。午前便は人気のため早めのご予約をおすすめします。時間帯フリー便はお安くご案内できます。
+  tags: [schedule, option]
+
+- id: area_coverage
+  q: 熊本県外への引越しにも対応していますか
+  a: はい、九州一円および県外への長距離引越しにも対応しております。距離に応じた料金となりますので、お見積もりでご確認ください。
+  tags: [area, distance, price]
