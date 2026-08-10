@@ -6,20 +6,21 @@ Same **10** recorded Japanese utterances through the pipeline twice. Guard/TTS/r
 
 | Mode | Total cost (USD) | Per call (USD) | Per call (¥) | Reasoning tokens | Mean latency |
 |---|--:|--:|--:|--:|--:|
-| Naive `orcarouter/auto` | $0.016997 | $0.001700 | ¥0.263 | 7,941 | 24,561 ms |
-| Explicit tiering | $0.001569 | $0.000157 | ¥0.024 | 0 | 9,523 ms |
+| Naive `orcarouter/auto` | $0.024225 | $0.002423 | ¥0.375 | 8,034 | 30,358 ms |
+| Explicit tiering | $0.008450 | $0.000845 | ¥0.131 | 2,465 | 23,540 ms |
 
-**Cost reduction: 90.8%** (10.8× cheaper), reasoning tokens 7,941 → 0.
+**Cost reduction: 65.1%** (2.9× cheaper), reasoning tokens 8,034 → 2,465.
 
 ## Where the money goes (per stage, USD)
 
 | Stage | Naive auto | Explicit | Reasoning (auto→explicit) |
 |---|--:|--:|--:|
-| asr_intent | $0.001713 | $0.000632 | 0 → 0 |
-| guard | $0.000075 | $0.000081 | 0 → 0 |
-| reply | $0.014684 | $0.000310 | 7,941 → 0 |
+| guard | $0.000081 | $0.000082 | 0 → 0 |
+| intent | $0.007864 | $0.000334 | 3,368 → 0 |
+| reply | $0.014016 | $0.000284 | 4,399 → 0 |
 | retrieve | $0.000003 | $0.000003 | 0 → 0 |
-| tts | $0.000523 | $0.000543 | 0 → 0 |
+| transcribe | $0.001753 | $0.007274 | 267 → 2,465 |
+| tts | $0.000508 | $0.000473 | 0 → 0 |
 
 ## Reduction measures (削減施策)
 

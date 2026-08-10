@@ -23,7 +23,13 @@ from app.llm import call_llm
 
 # --- model + tuning constants --------------------------------------------
 
-ASR_MODEL = "google/gemini-2.5-flash-lite"
+# ASR is split into two stages (accuracy where it counts, cheap where it doesn't):
+#   transcribe: gemini-2.5-flash — genuinely accurate on real voice (flash-lite
+#               mis-hears; no dedicated STT exists on OrcaRouter). ~$0.0003/turn.
+#   intent:     flash-lite on the TEXT — cheap classification, no audio, no bias.
+TRANSCRIBE_MODEL = "google/gemini-2.5-flash"
+TRANSCRIBE_FALLBACK = "google/gemini-2.5-flash-lite"
+INTENT_MODEL = "google/gemini-2.5-flash-lite"
 # Reply default is flash-lite: clean, ~1.6s, zero reasoning — no truncation leak,
 # and it embodies the criterion-#6 "cheapest model that's good enough" thesis.
 # gemini-3.6-flash stays wired as the failover model AND is the "before" tier in
@@ -46,30 +52,32 @@ FAQ_DIRECT_THRESHOLD = 0.85
 # the reply model, even on a confident FAQ hit).
 FAQ_DIRECT_ENABLED = True
 
-ASR_INTENT_INSTRUCTION = (
-    "あなたは音声の文字起こしと意図分類を行うAPIです。"
-    "添付の音声には、コールセンターに電話をかけてきた『お客様』の発話が入っています。\n"
-    "【最重要・文字起こしの規則】\n"
-    "・お客様が実際に発した言葉だけを、話された言語のまま忠実に書き起こしてください。\n"
+# Stage 1: pure transcription (no classification — that biases the transcript
+# toward the intent menu). Faithful-transcription rules only.
+TRANSCRIBE_INSTRUCTION = (
+    "次の音声は、コールセンターに電話をかけてきた『お客様』の発話です。"
+    "お客様が実際に話した言葉だけを、話された言語のまま忠実に文字起こししてください。\n"
     "・翻訳・言い換え・要約・存在しない語句の補完は禁止です。\n"
-    "・オペレーター側の応答や挨拶(「お電話ありがとうございます」等)を生成してはいけません。"
-    "transcript にはお客様の発話のみを入れます。\n"
+    "・オペレーター側の応答や挨拶(「お電話ありがとうございます」等)を生成してはいけません。\n"
     "・英語など日本語以外の場合も、その言語のまま書き起こしてください。\n"
-    "・数字(電話番号など)は必ず算用数字で書き起こしてください(例: 090-1234-5678)。\n"
-    "・録音の再生位置を示すタイムスタンプや時間コード(例: 00:00 00:01 のような"
-    "連続した表記)を出力してはいけません。音声の内容だけを書き起こします。"
-    "ただし、お客様が希望日時を話した場合は、その言葉のまま(例:「来週の土曜日の午後」)"
-    "書き起こしてください。\n"
-    "・聞き取れない/不明瞭/無音の場合は、聞こえたままを短く書き(不明なら空文字)、"
-    "confidence を低くしてください。推測で文章を作らないでください。\n"
-    "【意図分類】intent は次のいずれか一つ: "
+    "・数字(電話番号など)は必ず算用数字で(例: 090-1234-5678)。\n"
+    "・録音の再生位置を示すタイムスタンプ(00:00 00:01 等の連続表記)は出力しないでください。"
+    "希望日時はお客様の言葉のまま書き起こします。\n"
+    "・聞き取れない/不明瞭/無音の場合は空文字にし、推測で文章を作らないでください。\n"
+    "文字起こしテキストだけを出力してください。JSON・マークダウン・説明は不要です。"
+)
+
+# Stage 2: classify the transcript (text only, cheap model).
+INTENT_INSTRUCTION = (
+    "あなたはコールセンターの発話分類APIです。次のお客様の発話を分類してください。\n"
+    "intent は次のいずれか一つだけ: "
     "reschedule(見積もり日程の変更), faq_aircon(エアコンの取り外し・取り付け), "
     "faq_boxes(ダンボールの数量・支給), faq_pricing(料金・追加料金), "
     "other(それ以外・不明・日本語以外)。\n"
-    "confidence は文字起こしと意図分類の自信度を 0.0〜1.0 で(不明瞭なら低く)。\n"
-    "次の厳密なJSONのみを返してください。マークダウンや説明文は一切禁止です:\n"
-    '{"transcript": "お客様の発話", "intent": "上記のいずれか", '
-    '"slots": {"name": null, "phone": null, "date": null}, "confidence": 0.0}'
+    "slots: 発話に含まれる お名前・電話番号・希望日時 を抽出(なければ null)。\n"
+    "confidence: 分類の自信度 0.0〜1.0(不明瞭なら低く)。\n"
+    "厳密なJSONのみを返してください(マークダウン禁止):\n"
+    '{"intent": "上記のいずれか", "slots": {"name": null, "phone": null, "date": null}, "confidence": 0.0}'
 )
 
 # Spoken when the ASR clearly failed (e.g. emitted audio timestamps instead of
@@ -240,41 +248,47 @@ def _extract_json(text: str) -> dict:
 
 # --- pipeline stages -----------------------------------------------------
 
-async def _asr_intent(call_id, turn_index, audio_b64, audio_format, traces):
-    """Audio -> {transcript, intent, slots, confidence}. One LLM call, retried
-    once with a JSON-only reminder on parse failure."""
-    instruction = ASR_INTENT_INSTRUCTION
-    last_text = ""
-    for attempt in range(2):
-        content = [
-            {"type": "text", "text": instruction},
-            {"type": "input_audio", "input_audio": {"data": audio_b64, "format": audio_format}},
-        ]
+async def _transcribe(call_id, turn_index, audio_b64, audio_format, traces) -> str:
+    """Audio -> faithful transcript text, using the accurate model. No intent
+    classification here (that biases the transcript toward the menu)."""
+    content = [
+        {"type": "text", "text": TRANSCRIBE_INSTRUCTION},
+        {"type": "input_audio", "input_audio": {"data": audio_b64, "format": audio_format}},
+    ]
+    resp, trace = await asyncio.to_thread(
+        call_llm, "transcribe", TRANSCRIBE_MODEL,
+        call_id=call_id, turn_index=turn_index, fallback_model=TRANSCRIBE_FALLBACK,
+        messages=[{"role": "user", "content": content}], max_tokens=300,
+    )
+    traces.append(trace)
+    return (resp.choices[0].message.content or "").strip()
+
+
+async def _classify(call_id, turn_index, transcript, traces) -> dict:
+    """Transcript text -> {intent, slots, confidence}. Cheap text-only model,
+    retried once with a JSON-only reminder on parse failure."""
+    instruction = INTENT_INSTRUCTION
+    for _attempt in range(2):
         resp, trace = await asyncio.to_thread(
-            call_llm, "asr_intent", ASR_MODEL,
+            call_llm, "intent", INTENT_MODEL,
             call_id=call_id, turn_index=turn_index,
-            messages=[{"role": "user", "content": content}],
+            messages=[{"role": "user", "content": f"{instruction}\n\n発話:「{transcript}」"}],
+            max_tokens=150,
         )
         traces.append(trace)
-        last_text = resp.choices[0].message.content or ""
         try:
-            data = _extract_json(last_text)
+            data = _extract_json(resp.choices[0].message.content or "")
             intent = data.get("intent", "other")
             if intent not in INTENT_VOCAB:
                 intent = "other"
             return {
-                "transcript": (data.get("transcript") or "").strip(),
                 "intent": intent,
                 "slots": data.get("slots") or {},
                 "confidence": float(data.get("confidence", 0.0) or 0.0),
             }
         except (ValueError, json.JSONDecodeError):
-            instruction = ASR_INTENT_INSTRUCTION + (
-                "\n重要: 有効なJSONオブジェクトのみを返してください。"
-                "説明文やマークダウンは絶対に含めないでください。"
-            )
-    # Both attempts failed to parse — degrade gracefully to an escalation.
-    return {"transcript": last_text.strip(), "intent": "other", "slots": {}, "confidence": 0.0}
+            instruction = INTENT_INSTRUCTION + "\n有効なJSONオブジェクトのみを返してください。"
+    return {"intent": "other", "slots": {}, "confidence": 0.0}
 
 
 async def _reply(call_id, turn_index, state, intent, faq_context, escalated, traces):
@@ -343,22 +357,25 @@ async def process_turn(call_id: str, audio_bytes: bytes, audio_format: str = "wa
 
     audio_b64 = base64.b64encode(audio_bytes).decode("ascii")
 
-    # 1) ASR + intent
-    asr = await _asr_intent(call_id, turn_index, audio_b64, audio_format, traces)
-    transcript = asr["transcript"]
-    intent = asr["intent"]
-    confidence = asr["confidence"]
+    # 1) transcribe (audio -> text) with the accurate model
+    transcript = await _transcribe(call_id, turn_index, audio_b64, audio_format, traces)
 
-    # 1b) ASR-failure guard: gemini sometimes emits audio timestamps ("00:00
-    #     00:01 …") instead of transcribing spoken digits. Don't store or act on
-    #     garbage — ask the caller to repeat (no guard/retrieve/reply calls).
-    if _looks_like_timestamps(transcript):
+    # 1b) ASR-failure guard: empty (couldn't hear) or a run of audio timestamps
+    #     ("00:00 00:01 …"). Don't store or act on garbage — ask to repeat, no
+    #     classify/guard/retrieve/reply calls.
+    if not transcript or _looks_like_timestamps(transcript):
         reply_audio_b64 = await _tts(call_id, turn_index, ASR_RETRY_MESSAGE, traces)
         ledger.log_turn(call_id, turn_index, caller_text=None,
                         agent_text=ASR_RETRY_MESSAGE, intent="unclear", escalated=True)
         state["turn_index"] = turn_index + 1
         return _turn_response(call_id, turn_index, "", "unclear",
                               ASR_RETRY_MESSAGE, reply_audio_b64, True, traces)
+
+    # 1c) classify intent / slots / confidence on the text (cheap model)
+    meta = await _classify(call_id, turn_index, transcript, traces)
+    intent = meta["intent"]
+    confidence = meta["confidence"]
+    asr = meta  # slots consumed below
 
     # 2) guard — real prompt-injection / abuse screen on the transcript.
     verdict, guard_trace = await asyncio.to_thread(

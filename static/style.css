@@ -16,6 +16,8 @@
   /* stage colours */
   --s-guard: #a78bfa;
   --s-asr_intent: #38bdf8;
+  --s-transcribe: #38bdf8;
+  --s-intent: #818cf8;
   --s-retrieve: #2dd4bf;
   --s-reply: #4ade80;
   --s-tts: #fb923c;
@@ -95,6 +97,8 @@ body {
 .trace-row .usd { font-variant-numeric: tabular-nums; font-weight: 700; font-size: 15px; white-space: nowrap; }
 .stage-guard      { border-left-color: var(--s-guard); }      .stage-guard .badge      { color: var(--s-guard); }
 .stage-asr_intent { border-left-color: var(--s-asr_intent); } .stage-asr_intent .badge { color: var(--s-asr_intent); }
+.stage-transcribe { border-left-color: var(--s-transcribe); } .stage-transcribe .badge { color: var(--s-transcribe); }
+.stage-intent     { border-left-color: var(--s-intent); }     .stage-intent .badge     { color: var(--s-intent); }
 .stage-retrieve   { border-left-color: var(--s-retrieve); }   .stage-retrieve .badge   { color: var(--s-retrieve); }
 .stage-reply      { border-left-color: var(--s-reply); }      .stage-reply .badge      { color: var(--s-reply); }
 .stage-tts        { border-left-color: var(--s-tts); }        .stage-tts .badge        { color: var(--s-tts); }
@@ -141,6 +145,42 @@ body {
 
 .secondary { font-size: 15px; font-weight: 700; color: var(--ink); background: #1e293b; border: 1px solid var(--line); border-radius: 999px; padding: 14px 22px; cursor: pointer; }
 .secondary:hover { background: #24324b; }
+#modeToggle.mode-ptt { color: var(--warn); box-shadow: 0 0 0 1px var(--warn) inset; }
 
 #meter { width: 140px; height: 12px; background: #1e293b; border-radius: 999px; overflow: hidden; border: 1px solid var(--line); }
 #meterBar { height: 100%; width: 0%; background: linear-gradient(90deg, var(--yen), var(--warn)); transition: width .05s linear; }
+
+/* ---- stats page (/stats.html) ---- */
+#stats-app { min-height: 100vh; display: flex; flex-direction: column; gap: 16px; padding: 18px 22px; overflow-y: auto; }
+body:has(#stats-app) { overflow: auto; }
+.callmeta a { color: var(--accent); text-decoration: none; font-weight: 700; }
+
+.kpi-row { display: grid; grid-template-columns: repeat(4, 1fr); gap: 16px; }
+.kpi { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 18px 20px; }
+.kpi-num { font-size: 46px; font-weight: 900; line-height: 1; font-variant-numeric: tabular-nums; }
+.kpi-num.yen { color: var(--yen); }
+.kpi-num.usd { font-size: 30px; color: var(--ink-dim); }
+.kpi label { display: block; margin-top: 8px; font-size: 12px; color: var(--ink-dim); text-transform: uppercase; letter-spacing: .08em; }
+
+.stats-grid { display: grid; grid-template-columns: 1.4fr 1fr; gap: 16px; }
+@media (max-width: 1100px) { .stats-grid { grid-template-columns: 1fr; } .kpi-row { grid-template-columns: repeat(2, 1fr); } }
+
+.table-wrap { overflow-x: auto; }
+.stats-table { width: 100%; border-collapse: collapse; font-size: 15px; }
+.stats-table th { text-align: left; font-size: 12px; color: var(--ink-dim); text-transform: uppercase; letter-spacing: .06em; padding: 8px 10px; border-bottom: 1px solid var(--line); }
+.stats-table td { padding: 9px 10px; border-bottom: 1px solid #1b2437; }
+.stats-table td.num, .stats-table th.num { text-align: right; font-variant-numeric: tabular-nums; }
+.stats-table td.strong { font-weight: 800; }
+.stats-table td.dim { color: var(--ink-dim); }
+.model-cell { max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.stage-pill { display: inline-block; color: #04121a; font-size: 11px; font-weight: 800; text-transform: uppercase; letter-spacing: .03em; padding: 2px 9px; border-radius: 999px; }
+
+.reason-row { padding: 10px 0; border-bottom: 1px solid #1b2437; }
+.reason-head { display: flex; align-items: center; gap: 10px; }
+.reason-pct { margin-left: auto; font-weight: 800; font-variant-numeric: tabular-nums; }
+.reason-pct.hot { color: var(--danger); }
+.reason-bar { margin-top: 8px; height: 10px; background: #1e293b; border-radius: 999px; overflow: hidden; }
+.reason-fill { height: 100%; background: var(--s-reply); transition: width .4s ease; }
+.reason-fill.hot { background: var(--danger); }
+.reason-sub { margin-top: 5px; font-size: 12px; }

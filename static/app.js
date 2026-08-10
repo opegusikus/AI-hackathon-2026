@@ -2,21 +2,40 @@
 /*
  * Tsunagi demo page logic. No framework, no bundler, no CDN.
  *
- * Capture: MediaRecorder records a WebM/Opus blob. Before sending we DECODE it
- * with AudioContext.decodeAudioData and RE-ENCODE to 16-bit mono 16kHz WAV, the
- * exact format proven in T-01. This sidesteps any "does OrcaRouter accept webm?"
- * uncertainty entirely — the backend always receives WAV.
+ * Capture (Phase A): continuous raw PCM via an AudioWorklet (vad-worklet.js);
+ * assembled utterances are resampled cleanly to 16kHz via OfflineAudioContext
+ * and encoded to 16-bit WAV.
+ *
+ * Interaction (Phase B): hands-free by default — energy VAD detects when the
+ * caller starts/stops speaking and auto-sends. Silence handling re-prompts and
+ * then ends the call. Push-to-talk (PTT) is kept as a fallback via the mode
+ * toggle. The mic is muted while the agent (or filler/re-prompt) is speaking.
+ *
+ * Thresholds/timeouts (below) need real-mic tuning — see Phase F in
+ * docs/plan/21_HANDSFREE_AND_STATS_PLAN.md.
  */
 
 const JPY_RATE = 155;
 const TARGET_RATE = 16000;
 const TRACE_STAGGER_MS = 280;
 
-// Pre-generated aizuchi (相槌) clip played the instant the caller releases the
-// button, masking the pipeline latency — real call centres fill the pause rather
-// than remove it. Zero tokens, zero added latency.
+// ---- VAD tunables (Phase F: tune on real hardware) ----
+const FRAME_MS = 20;            // worklet chunk size
+const CALIBRATION_MS = 600;     // ambient-noise sampling at call start
+const NOISE_MARGIN = 3.0;       // speech threshold = noiseFloor * this
+const SILENCE_MARGIN = 1.6;     // silence threshold = noiseFloor * this
+const MIN_SPEECH_RMS = 0.012;   // absolute floor so silence never triggers
+const SPEECH_START_MS = 200;    // sustained energy to open an utterance
+const END_SILENCE_MS = 900;     // trailing silence that ends an utterance
+const PRE_ROLL_MS = 250;        // audio kept before onset (avoid clipping)
+const MIN_UTTERANCE_MS = 350;   // ignore shorter blips
+const NO_INPUT_MS = 10000;      // silence before a re-prompt
+const MAX_REPROMPTS = 2;        // re-prompts before ending the call
+
 const FILLER_AUDIO = new Audio("/filler.wav");
 FILLER_AUDIO.preload = "auto";
+const REPROMPT_AUDIO = new Audio("/reprompt.wav");
+REPROMPT_AUDIO.preload = "auto";
 
 const $ = (id) => document.getElementById(id);
 const els = {
@@ -26,19 +45,64 @@ const els = {
   turnCount: $("turnCount"), elapsed: $("elapsed"),
   rightPanels: $("rightPanels"), operatorCard: $("operatorCard"),
   talk: $("talk"), meterBar: $("meterBar"), end: $("end"), reset: $("reset"),
-  player: $("player"),
+  modeToggle: $("modeToggle"), player: $("player"),
 };
 
 const state = {
   callId: null, turnCount: 0, startMs: 0, timer: null,
-  stream: null, recorder: null, chunks: [],
-  audioCtx: null, analyser: null, meterRAF: null,
-  recording: false, busy: false, ended: false,
+  stream: null, audioCtx: null, worklet: null, srcRate: 48000,
+  mode: "handsfree",           // "handsfree" | "ptt"
+  callActive: false, ended: false, busy: false, agentPlaying: false,
+  // capture
+  collecting: false, utterance: [],
+  // vad
+  vadState: "idle",            // idle | listening | speaking | processing
+  calibrating: false, calibSum: 0, calibN: 0,
+  noiseFloor: 0, speechThr: MIN_SPEECH_RMS, silenceThr: MIN_SPEECH_RMS * 0.5,
+  voicedMs: 0, silenceMs: 0,
+  preroll: [], prerollSamples: 0,
+  noInputTimer: null, repromptCount: 0,
 };
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const isHF = () => state.mode === "handsfree";
 
 // ---- lifecycle ----------------------------------------------------------
+
+function initIdle() {
+  state.callActive = false; state.ended = false; state.vadState = "idle";
+  clearError();
+  els.operatorCard.classList.add("hidden");
+  els.rightPanels.classList.remove("hidden");
+  els.reset.classList.add("hidden");
+  els.end.disabled = false;
+  els.talk.disabled = false;
+  els.talk.classList.remove("recording", "thinking");
+  els.talk.textContent = "通話開始";
+  setStatus("idle", "待機中");
+  els.turnCount.textContent = "0";
+  updateCost(0);
+}
+
+async function startCall() {
+  if (state.callActive) return;
+  try {
+    await ensureMic();
+  } catch (e) {
+    showError("マイクにアクセスできません: " + e.message);
+    return;
+  }
+  if (state.audioCtx.state === "suspended") await state.audioCtx.resume();
+  await newCall();
+  if (state.ended) return;
+  state.callActive = true;
+  state.repromptCount = 0;
+  if (isHF()) {
+    beginCalibration();
+  } else {
+    els.talk.textContent = "押して話す（スペース）";
+  }
+}
 
 async function newCall() {
   clearError();
@@ -51,7 +115,6 @@ async function newCall() {
   updateCost(0);
   els.reset.classList.add("hidden");
   els.end.disabled = false;
-
   try {
     const r = await fetch("/api/call", { method: "POST" });
     const d = await r.json();
@@ -61,6 +124,7 @@ async function newCall() {
     startTimer();
   } catch (e) {
     showError("通話を開始できませんでした: " + e.message);
+    state.ended = true;
   }
 }
 
@@ -73,89 +137,192 @@ function startTimer() {
   }, 1000);
 }
 
-// ---- microphone + recording --------------------------------------------
+// ---- microphone + capture (AudioWorklet PCM) ---------------------------
 
 async function ensureMic() {
-  if (state.stream) return;
-  state.stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+  if (state.audioCtx) return;
+  state.stream = await navigator.mediaDevices.getUserMedia({
+    audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+  });
   state.audioCtx = new (window.AudioContext || window.webkitAudioContext)();
-  state.analyser = state.audioCtx.createAnalyser();
-  state.analyser.fftSize = 512;
-  state.audioCtx.createMediaStreamSource(state.stream).connect(state.analyser);
+  state.srcRate = state.audioCtx.sampleRate;
+  await state.audioCtx.audioWorklet.addModule("/vad-worklet.js");
+  const src = state.audioCtx.createMediaStreamSource(state.stream);
+  state.worklet = new AudioWorkletNode(state.audioCtx, "capture-processor");
+  src.connect(state.worklet);
+  const sink = state.audioCtx.createGain();
+  sink.gain.value = 0;            // keep the node pulled without emitting sound
+  state.worklet.connect(sink).connect(state.audioCtx.destination);
+  state.worklet.port.onmessage = (e) => onFrame(e.data);
 }
 
-function animateMeter() {
-  const buf = new Uint8Array(state.analyser.frequencyBinCount);
-  const tick = () => {
-    state.analyser.getByteTimeDomainData(buf);
-    let peak = 0;
-    for (const v of buf) peak = Math.max(peak, Math.abs(v - 128));
-    els.meterBar.style.width = Math.min(100, (peak / 128) * 180) + "%";
-    state.meterRAF = requestAnimationFrame(tick);
-  };
-  tick();
+function onFrame({ rms, frame }) {
+  els.meterBar.style.width = Math.min(100, rms * 400) + "%";  // Phase F: tune scale
+  if (isHF()) vadFrame(rms, frame);
+  else if (state.collecting) state.utterance.push(frame);
 }
 
-async function startRec() {
-  if (state.busy || state.recording || state.ended) return;
-  try {
-    await ensureMic();
-  } catch (e) {
-    showError("マイクにアクセスできません: " + e.message);
+// ---- voice-activity detection (hands-free) ------------------------------
+
+function vadFrame(rms, frame) {
+  if (!state.callActive || state.ended || state.busy || state.agentPlaying) return;
+  pushPreroll(frame);
+
+  if (state.calibrating) {
+    state.calibSum += rms; state.calibN += 1;
+    if (state.calibN * FRAME_MS >= CALIBRATION_MS) finishCalibration();
     return;
   }
+  if (state.vadState === "listening") {
+    if (rms > state.speechThr) {
+      state.voicedMs += FRAME_MS;
+      if (state.voicedMs >= SPEECH_START_MS) startSpeaking();
+    } else {
+      state.voicedMs = 0;
+    }
+  } else if (state.vadState === "speaking") {
+    state.utterance.push(frame);
+    if (rms > state.silenceThr) state.silenceMs = 0;
+    else {
+      state.silenceMs += FRAME_MS;
+      if (state.silenceMs >= END_SILENCE_MS) endSpeaking();
+    }
+  }
+}
+
+function pushPreroll(frame) {
+  state.preroll.push(frame);
+  state.prerollSamples += frame.length;
+  const maxSamples = (PRE_ROLL_MS / 1000) * state.srcRate;
+  while (state.prerollSamples > maxSamples && state.preroll.length > 1) {
+    state.prerollSamples -= state.preroll.shift().length;
+  }
+}
+
+function beginCalibration() {
+  state.calibrating = true; state.calibSum = 0; state.calibN = 0;
+  setStatus("live", "マイク調整中…");
+  els.talk.textContent = "マイク調整中…";
+}
+
+function finishCalibration() {
+  state.calibrating = false;
+  const floor = state.calibN ? state.calibSum / state.calibN : 0;
+  state.noiseFloor = floor;
+  state.speechThr = Math.max(MIN_SPEECH_RMS, floor * NOISE_MARGIN);
+  state.silenceThr = Math.max(MIN_SPEECH_RMS * 0.5, floor * SILENCE_MARGIN);
+  startListening();
+}
+
+function startListening() {
+  if (!state.callActive || state.ended) return;
+  state.vadState = "listening";
+  state.voicedMs = 0; state.silenceMs = 0;
+  els.talk.classList.remove("recording", "thinking");
+  setStatus("live", "通話中");
+  hfLabel("お話しください");
+  startNoInputTimer();
+}
+
+function startSpeaking() {
+  cancelNoInputTimer();
+  state.vadState = "speaking";
+  state.silenceMs = 0;
+  state.utterance = state.preroll.slice();   // seed with pre-roll (onset intact)
+  els.talk.classList.add("recording");
+  hfLabel("録音中…");
+}
+
+async function endSpeaking() {
+  state.vadState = "processing";
+  els.talk.classList.remove("recording");
+  els.meterBar.style.width = "0%";
+  await finishUtterance();
+}
+
+// ---- silence handling (re-prompt, then end) -----------------------------
+
+function startNoInputTimer() {
+  cancelNoInputTimer();
+  state.noInputTimer = setTimeout(onNoInput, NO_INPUT_MS);
+}
+function cancelNoInputTimer() {
+  if (state.noInputTimer) { clearTimeout(state.noInputTimer); state.noInputTimer = null; }
+}
+async function onNoInput() {
+  if (!state.callActive || state.ended || state.vadState !== "listening") return;
+  state.repromptCount += 1;
+  if (state.repromptCount > MAX_REPROMPTS) { await endCall(); return; }
+  state.agentPlaying = true;
+  hfLabel("応答中…");
+  REPROMPT_AUDIO.currentTime = 0;
+  REPROMPT_AUDIO.onended = () => { REPROMPT_AUDIO.onended = null; agentDone(); };
+  REPROMPT_AUDIO.play().catch(() => agentDone());
+}
+
+// ---- push-to-talk (fallback) --------------------------------------------
+
+async function startRec() {
+  if (state.mode !== "ptt" || !state.callActive || state.busy || state.collecting || state.ended) return;
   clearError();
-  state.chunks = [];
-  state.recorder = new MediaRecorder(state.stream);
-  state.recorder.ondataavailable = (ev) => { if (ev.data.size) state.chunks.push(ev.data); };
-  state.recorder.onstop = onRecStop;
-  state.recorder.start();
-  state.recording = true;
+  state.utterance = [];
+  state.collecting = true;
   els.talk.classList.add("recording");
   els.talk.textContent = "録音中…（離すと送信）";
-  animateMeter();
 }
 
-function stopRec() {
-  if (!state.recording) return;
-  state.recording = false;
-  cancelAnimationFrame(state.meterRAF);
+async function stopRec() {
+  if (!state.collecting) return;
+  state.collecting = false;
   els.meterBar.style.width = "0%";
   els.talk.classList.remove("recording");
-  try { state.recorder.stop(); } catch (_) {}
+  await finishUtterance();
 }
 
-async function onRecStop() {
-  const blob = new Blob(state.chunks, { type: state.recorder.mimeType || "audio/webm" });
-  if (!blob.size) return;
+// ---- utterance -> clean 16-bit mono 16kHz WAV -> send -------------------
+
+async function finishUtterance() {
+  const frames = state.utterance;
+  state.utterance = [];
+  const total = frames.reduce((n, f) => n + f.length, 0);
+  const durationMs = (total / state.srcRate) * 1000;
+  if (total === 0 || durationMs < MIN_UTTERANCE_MS) {
+    if (isHF()) startListening();     // too short — keep listening
+    return;
+  }
   setBusy(true);
-  playFiller();   // immediate audio feedback while the turn is processed
+  playFiller();
   try {
-    const wav = await toWav(blob);
-    await sendTurn(wav);
+    const pcm = concatFrames(frames, total);
+    const resampled = await resampleTo(pcm, state.srcRate, TARGET_RATE);
+    await sendTurn(encodeWav(resampled, TARGET_RATE));
   } catch (e) {
     showError("送信に失敗しました: " + e.message);
+    if (isHF() && !state.ended) startListening();
   } finally {
     setBusy(false);
   }
 }
 
-// ---- webm/opus blob -> 16-bit mono 16kHz WAV ---------------------------
-
-async function toWav(blob) {
-  const arrayBuf = await blob.arrayBuffer();
-  const decoded = await state.audioCtx.decodeAudioData(arrayBuf);
-  const mono = decoded.getChannelData(0);
-  const down = downsample(mono, decoded.sampleRate, TARGET_RATE);
-  return encodeWav(down, TARGET_RATE);
+function concatFrames(frames, total) {
+  const out = new Float32Array(total);
+  let o = 0;
+  for (const f of frames) { out.set(f, o); o += f.length; }
+  return out;
 }
 
-function downsample(input, inRate, outRate) {
-  if (outRate >= inRate) return input;
-  const ratio = inRate / outRate;
-  const out = new Float32Array(Math.round(input.length / ratio));
-  for (let i = 0; i < out.length; i++) out[i] = input[Math.floor(i * ratio)];
-  return out;
+async function resampleTo(float32, srcRate, dstRate) {
+  if (!float32.length || srcRate === dstRate) return float32;
+  const len = Math.max(1, Math.round((float32.length * dstRate) / srcRate));
+  const off = new OfflineAudioContext(1, len, dstRate);
+  const buf = off.createBuffer(1, float32.length, srcRate);
+  buf.copyToChannel(float32, 0);
+  const s = off.createBufferSource();
+  s.buffer = buf;
+  s.connect(off.destination);
+  s.start();
+  const rendered = await off.startRendering();
+  return rendered.getChannelData(0);
 }
 
 function encodeWav(samples, rate) {
@@ -183,8 +350,7 @@ async function sendTurn(wavBlob) {
   fd.append("audio", wavBlob, "turn.wav");
   const r = await fetch("/api/turn", { method: "POST", body: fd });
   if (!r.ok) throw new Error("HTTP " + r.status + " " + (await r.text()).slice(0, 120));
-  const d = await r.json();
-  await renderTurn(d);
+  await renderTurn(await r.json());
 }
 
 async function renderTurn(d) {
@@ -198,6 +364,8 @@ async function renderTurn(d) {
   updateCost(d.call_cost_usd, true);
 
   if (d.ended) {   // budget cap reached -> call closes politely
+    state.ended = true;
+    cancelNoInputTimer();
     setStatus("ended", "通話終了");
     els.talk.disabled = true;
     els.end.disabled = true;
@@ -245,15 +413,28 @@ function updateCost(usd, animate) {
   }
 }
 
+// ---- audio playback (mic is muted while the agent speaks) --------------
+
 function playFiller() {
   try { FILLER_AUDIO.currentTime = 0; FILLER_AUDIO.play().catch(() => {}); } catch (_) {}
 }
 
 function playAudio(b64) {
   FILLER_AUDIO.pause();   // reply is ready — stop the "please wait" clip
-  if (!b64) return;
+  if (!b64) { agentDone(); return; }
+  state.agentPlaying = true;
+  if (isHF()) hfLabel("応答中…");
   els.player.src = "data:audio/wav;base64," + b64;
-  els.player.play().catch(() => {/* autoplay blocked; harmless for the demo */});
+  els.player.onended = agentDone;
+  els.player.onerror = agentDone;
+  els.player.play().catch(() => agentDone());
+}
+
+// Called when the agent (reply or re-prompt) finishes speaking.
+function agentDone() {
+  state.agentPlaying = false;
+  els.player.onended = null; els.player.onerror = null;
+  if (isHF() && state.callActive && !state.ended) startListening();
 }
 
 // ---- end call -> operator card -----------------------------------------
@@ -261,9 +442,11 @@ function playAudio(b64) {
 async function endCall() {
   if (!state.callId || state.ended) return;
   state.ended = true;
-  stopRec();
+  state.collecting = false; state.vadState = "idle";
+  cancelNoInputTimer();
   clearInterval(state.timer);
   setStatus("ended", "通話終了");
+  els.talk.disabled = true;
   els.end.disabled = true;
   try {
     const r = await fetch(`/api/call/${state.callId}/end`, { method: "POST" });
@@ -272,6 +455,13 @@ async function endCall() {
     showError("引き継ぎカードを生成できませんでした: " + e.message);
   }
   els.reset.classList.remove("hidden");
+}
+
+async function resetCall() {
+  state.ended = false;
+  state.callActive = false;
+  els.talk.disabled = false;
+  await startCall();
 }
 
 function renderOperatorCard(b) {
@@ -284,7 +474,7 @@ function renderOperatorCard(b) {
   els.operatorCard.innerHTML = `
     <h2>オペレーター引き継ぎカード</h2>
     <div class="oc-row"><div class="oc-label">要約</div>
-      <div class="oc-summary">${b.summary ? escapeHtml(b.summary) : "（要約は T-06 で生成されます）"}</div></div>
+      <div class="oc-summary">${b.summary ? escapeHtml(b.summary) : "（要約は生成されませんでした）"}</div></div>
     <div class="oc-row" style="display:flex;gap:28px">
       <div><div class="oc-label">お名前</div><div class="oc-value">${b.caller_name || "—"}</div></div>
       <div><div class="oc-label">折り返し番号</div><div class="oc-value">${b.callback_phone || "—"}</div></div>
@@ -293,7 +483,7 @@ function renderOperatorCard(b) {
     <div class="oc-row"><div class="oc-label">重要事項</div><div class="oc-value">${facts}</div></div>
     <div class="oc-row"><div class="oc-label">折り返し時の提案</div>
       <div class="oc-value">${b.suggested_reply ? escapeHtml(b.suggested_reply) : "—"}</div></div>
-    ${isStub ? `<div class="oc-note">※ このカードはスタブです。実際の要約生成は T-06 で有効化されます。</div>` : ""}`;
+    ${isStub ? `<div class="oc-note">※ このカードはスタブです。</div>` : ""}`;
   els.rightPanels.classList.add("hidden");
   els.operatorCard.classList.remove("hidden");
 }
@@ -302,10 +492,16 @@ function renderOperatorCard(b) {
 
 function setBusy(on) {
   state.busy = on;
-  els.talk.disabled = on;
-  els.talk.classList.toggle("thinking", on);
-  els.talk.textContent = on ? "考え中…" : "押して話す（スペース）";
+  if (state.mode === "ptt") {
+    els.talk.disabled = on;
+    els.talk.classList.toggle("thinking", on);
+    els.talk.textContent = on ? "考え中…" : "押して話す（スペース）";
+  } else {
+    els.talk.classList.toggle("thinking", on);
+    if (on) hfLabel("考え中…");
+  }
 }
+function hfLabel(t) { if (isHF()) els.talk.textContent = t; }
 function setStatus(kind, text) {
   els.status.className = "status-" + kind;
   els.status.textContent = text;
@@ -317,16 +513,46 @@ function escapeHtml(s) {
     ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 }
 
-// ---- input wiring (hold-to-talk: pointer + spacebar) --------------------
+function toggleMode() {
+  state.mode = isHF() ? "ptt" : "handsfree";
+  els.modeToggle.textContent = isHF() ? "🎙 ハンズフリー" : "✋ 手動";
+  els.modeToggle.classList.toggle("mode-ptt", !isHF());
+  if (!state.callActive || state.ended) {
+    if (!state.callActive) els.talk.textContent = "通話開始";
+    return;
+  }
+  // switching mid-call
+  cancelNoInputTimer();
+  state.collecting = false;
+  els.talk.classList.remove("recording");
+  if (isHF()) startListening();
+  else { state.vadState = "idle"; els.talk.textContent = "押して話す（スペース）"; }
+}
 
-els.talk.addEventListener("pointerdown", (e) => { e.preventDefault(); startRec(); });
-els.talk.addEventListener("pointerup", (e) => { e.preventDefault(); stopRec(); });
-els.talk.addEventListener("pointerleave", () => stopRec());
+// ---- input wiring -------------------------------------------------------
+// The talk control adapts: idle -> start call; hands-free -> live status;
+// PTT -> hold to record.
+
+function onTalkDown() {
+  if (state.ended) return;
+  if (!state.callActive) { startCall(); return; }
+  if (state.mode === "ptt") startRec();
+}
+function onTalkUp() {
+  if (state.mode === "ptt") stopRec();
+}
+
+els.talk.addEventListener("pointerdown", (e) => { e.preventDefault(); onTalkDown(); });
+els.talk.addEventListener("pointerup", (e) => { e.preventDefault(); onTalkUp(); });
+els.talk.addEventListener("pointerleave", () => onTalkUp());
 window.addEventListener("keydown", (e) => {
-  if (e.code === "Space" && !e.repeat && document.activeElement.tagName !== "BUTTON") { e.preventDefault(); startRec(); }
+  if (e.code === "Space" && !e.repeat && document.activeElement.tagName !== "BUTTON") {
+    e.preventDefault(); onTalkDown();
+  }
 });
-window.addEventListener("keyup", (e) => { if (e.code === "Space") { e.preventDefault(); stopRec(); } });
+window.addEventListener("keyup", (e) => { if (e.code === "Space") { e.preventDefault(); onTalkUp(); } });
+els.modeToggle.addEventListener("click", toggleMode);
 els.end.addEventListener("click", endCall);
-els.reset.addEventListener("click", newCall);
+els.reset.addEventListener("click", resetCall);
 
-newCall();
+initIdle();

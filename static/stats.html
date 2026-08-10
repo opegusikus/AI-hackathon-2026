@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>つなぎ — コスト統計</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>📊</text></svg>">
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <div id="stats-app">
+    <header id="topbar">
+      <div class="brand">つなぎ<span>コスト統計</span></div>
+      <div class="callmeta">
+        <a href="/" class="mono">← デモに戻る</a>
+        <span id="refreshed" class="mono">—</span>
+      </div>
+    </header>
+
+    <div id="banner" class="hidden"></div>
+
+    <section class="kpi-row">
+      <div class="kpi"><div class="kpi-num" id="kpiCalls">–</div><label>通話数</label></div>
+      <div class="kpi"><div class="kpi-num yen" id="kpiYen">¥–</div><label>累計コスト</label></div>
+      <div class="kpi"><div class="kpi-num" id="kpiPerCall">¥–</div><label>平均 / 通話</label></div>
+      <div class="kpi"><div class="kpi-num usd" id="kpiUsd">$–</div><label>累計 (USD)</label></div>
+    </section>
+
+    <div class="stats-grid">
+      <section class="panel">
+        <h2>コストの内訳 <span class="hint">段階別・実測</span></h2>
+        <div class="table-wrap">
+          <table class="stats-table" id="byStage">
+            <thead><tr>
+              <th>段階</th><th>モデル</th><th class="num">回数</th>
+              <th class="num">入力</th><th class="num">出力</th>
+              <th class="num">コスト($)</th><th class="num">平均ms</th>
+            </tr></thead>
+            <tbody></tbody>
+          </table>
+        </div>
+      </section>
+
+      <section class="panel">
+        <h2>推論トークンの無駄 <span class="hint">出力に占める推論の割合</span></h2>
+        <div id="reasoning"></div>
+      </section>
+    </div>
+
+    <section class="panel">
+      <h2>最近の通話 <span class="hint">最新20件</span></h2>
+      <div class="table-wrap">
+        <table class="stats-table" id="perCall">
+          <thead><tr>
+            <th>通話ID</th><th class="num">ターン</th><th>結果</th>
+            <th class="num">USD</th><th class="num">¥</th>
+          </tr></thead>
+          <tbody></tbody>
+        </table>
+      </section>
+    </section>
+  </div>
+
+  <script src="/stats.js"></script>
+</body>
+</html>

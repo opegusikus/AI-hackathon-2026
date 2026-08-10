@@ -17,7 +17,8 @@ SELECT stage, served_model, COUNT(*) AS calls,
        SUM(prompt_tokens) AS in_tok, SUM(completion_tokens) AS out_tok,
        ROUND(SUM(cost_usd), 6) AS usd,
        ROUND(AVG(latency_ms))  AS avg_ms
-FROM llm_calls GROUP BY stage, served_model ORDER BY usd DESC
+FROM llm_calls WHERE stage != 'warmup'
+GROUP BY stage, served_model ORDER BY usd DESC
 """
 
 _REASONING_WASTE = """
@@ -25,7 +26,8 @@ SELECT stage, served_model,
        SUM(reasoning_tokens)  AS reasoning,
        SUM(completion_tokens) AS total_out,
        ROUND(100.0 * SUM(reasoning_tokens) / NULLIF(SUM(completion_tokens), 0), 1) AS pct
-FROM llm_calls GROUP BY stage, served_model
+FROM llm_calls WHERE stage != 'warmup'
+GROUP BY stage, served_model ORDER BY reasoning DESC
 """
 
 _TOTALS = """

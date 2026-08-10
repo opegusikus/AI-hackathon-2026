@@ -35,11 +35,12 @@ def _jobs(client):
             "warmup", pipeline.TTS_MODEL, endpoint="speech", client=client,
             input="はい", voice=pipeline.TTS_VOICE, response_format="wav")),
     ]
-    # ASR needs audio input — reuse the committed filler clip so a clean clone works.
+    # Transcribe needs audio input — reuse the committed filler clip so a clean
+    # clone works. (The intent model is flash-lite = the reply model, warmed above.)
     if _FILLER.exists():
         b64 = base64.b64encode(_FILLER.read_bytes()).decode("ascii")
-        jobs.insert(0, ("asr", lambda: call_llm(
-            "warmup", pipeline.ASR_MODEL, client=client, max_tokens=4,
+        jobs.insert(0, ("transcribe", lambda: call_llm(
+            "warmup", pipeline.TRANSCRIBE_MODEL, client=client, max_tokens=4,
             messages=[{"role": "user", "content": [
                 {"type": "text", "text": "ok"},
                 {"type": "input_audio", "input_audio": {"data": b64, "format": "wav"}},

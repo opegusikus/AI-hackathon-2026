@@ -32,7 +32,7 @@ flowchart LR
     Caller[["📞 Caller (browser mic)"]] -->|WAV| API[FastAPI /api/turn]
     API --> ASR
     subgraph Pipeline
-      ASR["asr_intent<br/>gemini-2.5-flash-lite"] --> GUARD["guard<br/>qwen3.7-flash · reasoning off"]
+      ASR["transcribe · intent<br/>gemini-2.5-flash · flash-lite"] --> GUARD["guard<br/>qwen3.7-flash · reasoning off"]
       GUARD -->|BLOCK| REFUSE["fixed refusal<br/>(skips reply — cheaper)"]
       GUARD -->|ALLOW| RET["retrieve<br/>text-embedding-3-small"]
       RET -->|cosine ≥ 0.85| DIRECT["FAQ answer<br/>(no LLM, $0)"]
@@ -52,7 +52,8 @@ flowchart LR
 
 | Stage | Model | Why this tier |
 |---|---|---|
-| `asr_intent` | `google/gemini-2.5-flash-lite` | Audio → transcript + intent + slots in one cheap call (0 reasoning) |
+| `transcribe` | `google/gemini-2.5-flash` | Audio → faithful transcript; accurate on real voice (flash-lite mis-hears; no dedicated STT exists on OrcaRouter) |
+| `intent` | `google/gemini-2.5-flash-lite` | Classify intent + slots on the *text* — cheap, no audio, no menu-bias |
 | `guard` | `qwen/qwen3.7-flash` (reasoning off) | Injection screen; a BLOCK skips the reply → cheaper than answering |
 | `retrieve` | `openai/text-embedding-3-small` | Cosine FAQ match; near-free |
 | `reply` | `google/gemini-2.5-flash-lite` | Clean 敬語 reply, no reasoning waste (confident FAQ hits skip it entirely) |
@@ -66,15 +67,16 @@ Failover: the reply stage retries once on `google/gemini-3.6-flash`.
 Same 10 recorded utterances, naive `orcarouter/auto` vs. our explicit tiering.
 Full method + per-stage table: [`docs/experiment_results.md`](docs/experiment_results.md).
 
-| Mode | Cost / turn | Reasoning tokens | Mean latency |
-|---|--:|--:|--:|
-| Naive `orcarouter/auto` | $0.001700 (¥0.26) | 7,941 | 24.6 s |
-| **Explicit tiering** | **$0.000157 (¥0.02)** | **0** | **9.5 s** |
+| Mode | Cost / turn | Reasoning tokens |
+|---|--:|--:|
+| Naive `orcarouter/auto` | $0.002423 (¥0.38) | 8,034 |
+| **Explicit tiering** | **$0.000845 (¥0.13)** | **2,465** |
 
-**90.8% cheaper (10.8×), reasoning tokens 7,941 → 0, and ~2.5× faster** — same 10
-utterances. Auto routed the reply to a large reasoning model; explicit tiering +
-the FAQ-direct shortcut + reasoning-off eliminate the waste. (Per single-turn
-call; a full multi-turn call adds turns and one `claude-sonnet-5` briefing.)
+**65% cheaper (2.9×), reasoning tokens 8,034 → 2,465** — same 10 utterances. Auto
+routes every stage (incl. transcription) to large reasoning models; explicit
+tiering pays for accuracy only where it matters (gemini-2.5-flash transcription)
+and stays cheap everywhere else (FAQ-direct shortcut, reasoning-off guard).
+(Per single-turn call; a full call adds turns and one `claude-sonnet-5` briefing.)
 
 At ~¥8 per call vs ~¥100 of operator time for the same 3 minutes, Tsunagi
 replaces overflow capacity, not people.

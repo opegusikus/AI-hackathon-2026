@@ -12,6 +12,7 @@
     <header id="topbar">
       <div class="brand">つなぎ<span>TSUNAGI</span></div>
       <div class="callmeta">
+        <a href="/stats.html" class="mono" title="コスト統計">📊 統計</a>
         <span id="callStatus" class="status-idle">待機中</span>
         <span id="callId" class="mono">—</span>
       </div>
@@ -49,7 +50,8 @@
     </main>
 
     <footer id="controls">
-      <button id="talk">押して話す（スペース）</button>
+      <button id="modeToggle" class="secondary" title="ハンズフリー / 手動">🎙 ハンズフリー</button>
+      <button id="talk">通話開始</button>
       <div id="meter" title="入力レベル"><div id="meterBar"></div></div>
       <button id="end" class="secondary">通話終了</button>
       <button id="reset" class="secondary hidden">新しい通話</button>

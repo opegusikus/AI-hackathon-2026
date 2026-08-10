@@ -31,7 +31,7 @@ SAMPLES_DIR = ROOT / "scratch" / "samples"
 DB = ROOT / "scratch" / "experiment.db"
 OUT = ROOT / "docs" / "experiment_results.md"
 
-AUTO_OVERRIDE = {"asr_intent": "orcarouter/auto", "reply": "orcarouter/auto"}
+AUTO_OVERRIDE = {"transcribe": "orcarouter/auto", "intent": "orcarouter/auto", "reply": "orcarouter/auto"}
 
 
 async def run_mode(mode: str, samples: list[Path]) -> list[tuple]:

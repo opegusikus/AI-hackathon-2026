@@ -29,7 +29,7 @@ flowchart LR
     Caller[["📞 お客様 (ブラウザのマイク)"]] -->|WAV| API[FastAPI /api/turn]
     API --> ASR
     subgraph Pipeline["パイプライン"]
-      ASR["asr_intent<br/>gemini-2.5-flash-lite"] --> GUARD["guard<br/>qwen3.7-flash · 推論オフ"]
+      ASR["transcribe · intent<br/>gemini-2.5-flash · flash-lite"] --> GUARD["guard<br/>qwen3.7-flash · 推論オフ"]
       GUARD -->|BLOCK| REFUSE["定型のお断り<br/>(replyを省略 — より安価)"]
       GUARD -->|ALLOW| RET["retrieve<br/>text-embedding-3-small"]
       RET -->|コサイン類似度 ≥ 0.85| DIRECT["FAQ回答<br/>(LLM不使用, $0)"]
@@ -49,7 +49,8 @@ flowchart LR
 
 | 段階 | モデル | この階層を選ぶ理由 |
 |---|---|---|
-| `asr_intent` | `google/gemini-2.5-flash-lite` | 音声→文字起こし+意図+スロットを1回の安価な呼び出しで(推論0) |
+| `transcribe` | `google/gemini-2.5-flash` | 音声→忠実な文字起こし。実際の声で正確(flash-liteは聞き間違える。専用STTはOrcaRouterに無し) |
+| `intent` | `google/gemini-2.5-flash-lite` | テキストから意図+スロットを分類。安価・音声不要・メニューバイアス無し |
 | `guard` | `qwen/qwen3.7-flash`(推論オフ) | インジェクション検査。BLOCK時はreplyを省略 → 回答より安い |
 | `retrieve` | `openai/text-embedding-3-small` | コサイン類似度でFAQ照合。ほぼ無料 |
 | `reply` | `google/gemini-2.5-flash-lite` | 丁寧な敬語の応答、推論の無駄なし(高確度FAQは省略) |
@@ -63,15 +64,16 @@ flowchart LR
 同じ10件の録音発話を、素朴な `orcarouter/auto` と明示的な階層化とで比較。
 手法と段階別の内訳: [`docs/experiment_results.md`](docs/experiment_results.md)。
 
-| モード | コスト/ターン | 推論トークン | 平均レイテンシ |
-|---|--:|--:|--:|
-| 素朴な `orcarouter/auto` | $0.001700(¥0.26) | 7,941 | 24.6 秒 |
-| **明示的な階層化** | **$0.000157(¥0.02)** | **0** | **9.5 秒** |
+| モード | コスト/ターン | 推論トークン |
+|---|--:|--:|
+| 素朴な `orcarouter/auto` | $0.002423(¥0.38) | 8,034 |
+| **明示的な階層化** | **$0.000845(¥0.13)** | **2,465** |
 
-**90.8%削減(10.8倍安い)、推論トークン 7,941 → 0、さらに約2.5倍高速** — 同じ10発話で。
-autoはreplyを大きな推論モデルに振り分けましたが、明示的な階層化 + FAQ直接応答 +
-推論オフで無駄を排除します。(単一ターンの通話あたり。実際の複数ターン通話では、
-ターン数と `claude-sonnet-5` の引き継ぎ生成1回が加わります。)
+**65%削減(2.9倍安い)、推論トークン 8,034 → 2,465** — 同じ10発話で。autoは全段階
+(文字起こしも含む)を大きな推論モデルに振り分けますが、明示的な階層化は「聞き取り」
+という肝心な所だけ精度に投資し(gemini-2.5-flashの文字起こし)、他は安価に保ちます
+(FAQ直接応答・推論オフのguard)。(単一ターンあたり。実際の通話ではターン数と
+`claude-sonnet-5` の引き継ぎ生成1回が加わります。)
 
 同じ3分間で、1通話あたり約¥8 対 オペレーター人件費 約¥100 — つなぎは人員ではなく
 「あふれた分の対応能力」を置き換えます。
