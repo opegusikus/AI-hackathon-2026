@@ -36,6 +36,69 @@ FROM calls
 """
 
 
+def call_list(limit: int = 50, include_empty: bool = False) -> list[dict]:
+    """Recent calls, newest first — the operator's inbox view.
+
+    Calls with no turns are page-load artifacts (a call_id is minted when the
+    page opens), so they are hidden unless include_empty is set.
+    """
+    where = "" if include_empty else "WHERE c.turn_count > 0"
+    with ledger._connect() as con:
+        rows = con.execute(
+            f"""
+            SELECT c.id, c.started_at, c.ended_at, c.outcome, c.turn_count,
+                   c.total_cost_usd, c.duration_ms,
+                   b.summary, b.caller_name, b.callback_phone, b.urgency
+              FROM calls c
+              LEFT JOIN briefings b ON b.call_id = c.id
+              {where}
+             ORDER BY c.started_at DESC
+             LIMIT ?
+            """,
+            (limit,),
+        ).fetchall()
+    out = []
+    for r in rows:
+        d = dict(r)
+        d["jpy"] = round((d.get("total_cost_usd") or 0.0) * ledger.JPY_RATE, 2)
+        out.append(d)
+    return out
+
+
+def call_detail(call_id: str) -> dict:
+    """Everything recorded for one call: metadata, the conversation, the model
+    trace and the handoff brief. Read-only — used by the call history viewer."""
+    with ledger._connect() as con:
+        call = con.execute("SELECT * FROM calls WHERE id = ?", (call_id,)).fetchone()
+        if call is None:
+            return {}
+        turns = con.execute(
+            "SELECT turn_index, caller_text, agent_text, intent, confidence, "
+            "escalated, created_at FROM turns WHERE call_id = ? "
+            "ORDER BY turn_index, id",
+            (call_id,),
+        ).fetchall()
+        trace = con.execute(
+            "SELECT stage, requested_model, served_model, cost_usd, latency_ms, "
+            "reasoning_tokens, status, attempt, turn_index FROM llm_calls "
+            "WHERE call_id = ? ORDER BY id",
+            (call_id,),
+        ).fetchall()
+        brief = con.execute(
+            "SELECT * FROM briefings WHERE call_id = ?", (call_id,)
+        ).fetchone()
+
+    call_d = dict(call)
+    call_d["jpy"] = round((call_d.get("total_cost_usd") or 0.0) * ledger.JPY_RATE, 2)
+    return {
+        "call": call_d,
+        "turns": [dict(t) for t in turns],
+        "trace": [dict(t) for t in trace],
+        "briefing": dict(brief) if brief else None,
+        "jpy_rate": ledger.JPY_RATE,
+    }
+
+
 def stats() -> dict:
     with ledger._connect() as con:
         per_call = [dict(r) for r in con.execute(_PER_CALL, (ledger.JPY_RATE,)).fetchall()]

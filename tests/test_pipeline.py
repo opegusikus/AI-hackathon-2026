@@ -1,0 +1,77 @@
+"""
+Tests for the escalation info-gathering prompt logic (`_escalation_note`).
+Pure function — no mic, no network, no LLM.
+
+Guards the four bugs seen on a real call: multi-turn slog, thanking for
+information never received, asking for the wrong person's phone number, and
+re-asking for slots already collected.
+"""
+
+from app.pipeline import _escalation_note
+
+NAME = "お名前"
+PHONE = "お客様のお電話番号"
+DATE = "ご希望の新しい日程"
+WRONG_PHONE = "担当者様のお電話番号"
+
+
+def note(slots, intent="other"):
+    return _escalation_note({"slots": slots}, intent)
+
+
+# --- one-shot collection on the first escalation turn ---------------------
+
+def test_first_turn_asks_for_everything_at_once():
+    n = note({})
+    assert NAME in n and PHONE in n
+    assert "まとめて" in n          # one-shot, not one-at-a-time
+    assert "一度に" not in n or "まとめて一度に" in n
+
+
+def test_first_turn_reschedule_also_asks_for_the_date():
+    n = note({}, intent="reschedule")
+    assert NAME in n and PHONE in n and DATE in n
+
+
+# --- only ask for what is still missing -----------------------------------
+
+def test_missing_phone_only_does_not_reask_name():
+    n = note({"name": "田中"})
+    assert PHONE in n
+    assert NAME not in n
+    assert "まとめて" not in n      # partial state -> targeted single question
+
+
+def test_missing_name_only_does_not_reask_phone():
+    n = note({"phone": "090-1234-5678"})
+    assert NAME in n
+    assert "取得済みの項目は再度尋ねず" in n
+
+
+def test_all_slots_collected_stops_asking():
+    n = note({"name": "田中", "phone": "090-1234-5678"})
+    assert "すべて取得済み" in n
+    assert "二度尋ねない" in n
+    assert NAME not in n and PHONE not in n
+
+
+def test_reschedule_date_still_needed_when_name_and_phone_known():
+    n = note({"name": "田中", "phone": "090-1234-5678"}, intent="reschedule")
+    assert DATE in n
+    assert NAME not in n
+
+
+# --- the two wording bugs -------------------------------------------------
+
+def test_never_asks_for_the_staff_members_number():
+    for slots in ({}, {"name": "田中"}, {"phone": "090-1234-5678"}):
+        assert WRONG_PHONE not in note(slots)
+
+
+def test_says_obtained_not_merely_asked():
+    """The old wording ('not yet ASKED') made the model tick items off after a
+    single ask, thanking callers for info they never gave."""
+    n = note({})
+    assert "取得できていない" in n
+    assert "伺っていない" not in n
+    assert "取得済みとして扱わないでください" in n

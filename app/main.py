@@ -128,6 +128,21 @@ async def get_stats():
     return analytics.stats()
 
 
+@app.get("/api/calls")
+async def list_calls(limit: int = 50, include_empty: bool = False):
+    """Call history list (operator inbox). Empty calls hidden by default."""
+    return {"calls": analytics.call_list(limit, include_empty)}
+
+
+@app.get("/api/call/{call_id}")
+async def get_call(call_id: str):
+    """Full read-only record of one call: conversation, trace, handoff brief."""
+    d = analytics.call_detail(call_id)
+    if not d:
+        return Response(status_code=404)
+    return d
+
+
 # Static demo page last, so it does not shadow /api/*.
 if STATIC_DIR.exists():
     app.mount("/", StaticFiles(directory=str(STATIC_DIR), html=True), name="static")

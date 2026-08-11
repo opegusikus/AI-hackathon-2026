@@ -29,6 +29,7 @@ from app.llm import call_llm
 #   intent:     flash-lite on the TEXT — cheap classification, no audio, no bias.
 TRANSCRIBE_MODEL = "google/gemini-2.5-flash"
 TRANSCRIBE_FALLBACK = "google/gemini-2.5-flash-lite"
+TRANSCRIBE_MAX_TOKENS = 900   # must clear ~290 reasoning tokens + the transcript
 INTENT_MODEL = "google/gemini-2.5-flash-lite"
 # Reply default is flash-lite: clean, ~1.6s, zero reasoning — no truncation leak,
 # and it embodies the criterion-#6 "cheapest model that's good enough" thesis.
@@ -88,8 +89,13 @@ ASR_RETRY_MESSAGE = (
 )
 
 REPLY_SYSTEM = (
-    "あなたは熊本の引越し会社のコールセンターの、丁寧なAIオペレーターです。"
-    "常に丁寧な敬語で、簡潔に2〜3文以内で応答してください。\n"
+    "あなたは熊本の引越し会社のコールセンターの、丁寧なAIオペレーターです。\n"
+    "【応答の長さ】丁寧な敬語で、最大2文・日本語60字以内。"
+    "前置きや重複した謝辞は不要です。直前の自分の応答と同じ言い回しは繰り返さないでください。\n"
+    "【登場人物】電話をかけてきた相手は『お客様』です。"
+    "『担当者』は弊社のスタッフを指します。"
+    "折り返し先の電話番号を尋ねるときは必ず『お客様のお電話番号』と言い、"
+    "『担当者様のお電話番号』とは絶対に言わないでください。\n"
     "料金・サービス内容・条件などの一般的なご案内は、"
     "提供された情報に基づいて具体的に(金額も含めて)積極的にお答えください。\n"
     "重要な制約: ただし、予約や見積もりの確定・変更・キャンセル、"
@@ -170,27 +176,50 @@ def _turn_response(call_id, turn_index, transcript, intent, reply_text,
 
 
 def _escalation_note(state: dict, intent: str) -> str:
-    """B1 — active info-gathering. An escalation must not dead-end: drive the
-    conversation to collect the slots a human will need to call back, asking only
-    for what we don't already have."""
+    """Active info-gathering on the escalation path.
+
+    One-shot collection: on the first escalation turn ask for everything at once
+    (fewer turns = less cost, less latency, fewer chances for ASR to trip). After
+    that, ask only for what is still MISSING.
+
+    NB: the wording says "not yet OBTAINED", never "not yet asked" — the earlier
+    phrasing made the model tick items off as soon as it had asked once, so it
+    thanked callers for information they never actually gave.
+    """
     slots = state.get("slots", {}) or {}
     need = []
     if not slots.get("name"):
         need.append("お名前")
     if not slots.get("phone"):
-        need.append("折り返し先のお電話番号")
+        need.append("お客様のお電話番号")
     if intent == "reschedule" and not slots.get("date"):
         need.append("ご希望の新しい日程")
-    if need:
+
+    if not need:
         return (
-            "\nこの件はその場では対応できないため、担当者が折り返しご連絡します。"
-            "折り返しのために、次のうちまだ伺っていない項目のみを丁寧にお尋ねください: "
-            + "、".join(need)
-            + "。一度に全ては尋ねず、自然な会話で確認してください。"
+            "\n必要な情報はすべて取得済みです。同じ項目を二度尋ねないでください。"
+            "担当者より折り返しご連絡する旨を簡潔にお伝えし、"
+            "他にご不明点がないか一言確認してください。"
         )
-    return (
-        "\n必要な情報は伺えました。担当者より折り返しご連絡する旨を丁寧にお伝えし、"
-        "他にご不明点がないか確認してください。"
+
+    got = [k for k in ("name", "phone", "date") if slots.get(k)]
+    first_time = not got
+    base = (
+        "\nこの件はその場では対応できないため、担当者が折り返しご連絡します。"
+        "まだ取得できていない情報は次のとおりです: " + "、".join(need) + "。\n"
+        "重要: お客様が実際にその情報をお話しになるまで、取得済みとして扱わないでください。"
+        "直前の発話に含まれていなかった項目は、お礼を述べずにもう一度お尋ねください。"
+    )
+    if first_time:
+        return base + (
+            "\n【必須】今回の応答の中で、上記をまとめて一度にお尋ねしてください。"
+            "お詫びや折り返しのご案内だけで終わらせず、必ず質問を含めます。"
+            "この応答に限り3文・90字まで許容します。"
+            "例:「担当者より折り返しご連絡いたします。お名前、お客様のお電話番号、"
+            "ご用件をまとめてお聞かせいただけますでしょうか」"
+        )
+    return base + (
+        "\n取得済みの項目は再度尋ねず、不足している項目だけを1文で簡潔にお尋ねください。"
     )
 
 
@@ -255,12 +284,23 @@ async def _transcribe(call_id, turn_index, audio_b64, audio_format, traces) -> s
         {"type": "text", "text": TRANSCRIBE_INSTRUCTION},
         {"type": "input_audio", "input_audio": {"data": audio_b64, "format": audio_format}},
     ]
+    # NB: gemini-2.5-flash reasons ~260-290 tokens even for plain transcription,
+    # so the budget must clear that or the transcript truncates mid-sentence —
+    # which silently cuts phone numbers in half. Same trap as the reply stage.
     resp, trace = await asyncio.to_thread(
         call_llm, "transcribe", TRANSCRIBE_MODEL,
         call_id=call_id, turn_index=turn_index, fallback_model=TRANSCRIBE_FALLBACK,
-        messages=[{"role": "user", "content": content}], max_tokens=300,
+        messages=[{"role": "user", "content": content}], max_tokens=TRANSCRIBE_MAX_TOKENS,
     )
     traces.append(trace)
+    if trace.get("finish_reason") == "length":
+        resp, trace = await asyncio.to_thread(
+            call_llm, "transcribe", TRANSCRIBE_MODEL,
+            call_id=call_id, turn_index=turn_index, fallback_model=TRANSCRIBE_FALLBACK,
+            messages=[{"role": "user", "content": content}],
+            max_tokens=TRANSCRIBE_MAX_TOKENS * 2,
+        )
+        traces.append(trace)
     return (resp.choices[0].message.content or "").strip()
 
 

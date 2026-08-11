@@ -27,7 +27,8 @@ const SILENCE_MARGIN = 1.6;     // silence threshold = noiseFloor * this
 const MIN_SPEECH_RMS = 0.012;   // absolute floor so silence never triggers
 const SPEECH_START_MS = 200;    // sustained energy to open an utterance
 const END_SILENCE_MS = 900;     // trailing silence that ends an utterance
-const PRE_ROLL_MS = 250;        // audio kept before onset (avoid clipping)
+const END_KEEP_MS = 300;        // trailing silence retained (rest is trimmed)
+const PRE_ROLL_MS = 400;        // audio kept before onset (avoid clipping)
 const MIN_UTTERANCE_MS = 350;   // ignore shorter blips
 const NO_INPUT_MS = 10000;      // silence before a re-prompt
 const MAX_REPROMPTS = 2;        // re-prompts before ending the call
@@ -199,6 +200,14 @@ function pushPreroll(frame) {
   }
 }
 
+// The pre-roll ring MUST be emptied between utterances: it is a rolling window,
+// so anything left over is the tail of the PREVIOUS sentence and would be
+// prepended to the next recording (feeding the ASR spurious leading audio).
+function clearPreroll() {
+  state.preroll = [];
+  state.prerollSamples = 0;
+}
+
 function beginCalibration() {
   state.calibrating = true; state.calibSum = 0; state.calibN = 0;
   setStatus("live", "マイク調整中…");
@@ -218,6 +227,7 @@ function startListening() {
   if (!state.callActive || state.ended) return;
   state.vadState = "listening";
   state.voicedMs = 0; state.silenceMs = 0;
+  clearPreroll();               // never carry the previous utterance's tail over
   els.talk.classList.remove("recording", "thinking");
   setStatus("live", "通話中");
   hfLabel("お話しください");
@@ -229,6 +239,7 @@ function startSpeaking() {
   state.vadState = "speaking";
   state.silenceMs = 0;
   state.utterance = state.preroll.slice();   // seed with pre-roll (onset intact)
+  clearPreroll();
   els.talk.classList.add("recording");
   hfLabel("録音中…");
 }
@@ -237,7 +248,10 @@ async function endSpeaking() {
   state.vadState = "processing";
   els.talk.classList.remove("recording");
   els.meterBar.style.width = "0%";
-  await finishUtterance();
+  clearPreroll();
+  // Drop most of the trailing silence that ended the utterance — gemini tends to
+  // "complete" empty audio, so don't hand it a second of nothing.
+  await finishUtterance(END_SILENCE_MS - END_KEEP_MS);
 }
 
 // ---- silence handling (re-prompt, then end) -----------------------------
@@ -281,7 +295,7 @@ async function stopRec() {
 
 // ---- utterance -> clean 16-bit mono 16kHz WAV -> send -------------------
 
-async function finishUtterance() {
+async function finishUtterance(trimTrailingMs = 0) {
   const frames = state.utterance;
   state.utterance = [];
   const total = frames.reduce((n, f) => n + f.length, 0);
@@ -293,7 +307,9 @@ async function finishUtterance() {
   setBusy(true);
   playFiller();
   try {
-    const pcm = concatFrames(frames, total);
+    let pcm = concatFrames(frames, total);
+    const trim = Math.round((trimTrailingMs / 1000) * state.srcRate);
+    if (trim > 0 && pcm.length - trim > 0) pcm = pcm.subarray(0, pcm.length - trim);
     const resampled = await resampleTo(pcm, state.srcRate, TARGET_RATE);
     await sendTurn(encodeWav(resampled, TARGET_RATE));
   } catch (e) {

@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>つなぎ — 通話履歴</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🗂</text></svg>">
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <div id="stats-app">
+    <header id="topbar">
+      <div class="brand">つなぎ<span>通話履歴</span></div>
+      <div class="callmeta">
+        <a href="/" class="mono">← デモ</a>
+        <a href="/stats.html" class="mono">📊 統計</a>
+      </div>
+    </header>
+
+    <div id="banner" class="hidden"></div>
+
+    <div class="history-grid">
+      <!-- Left: call list -->
+      <section class="panel">
+        <h2>通話一覧 <span class="hint">新しい順・クリックで表示</span></h2>
+        <div id="callList" class="call-list"></div>
+      </section>
+
+      <!-- Right: selected call (read-only) -->
+      <section id="detail" class="panel">
+        <h2 id="detailTitle">通話を選択してください</h2>
+        <div id="detailBody" class="detail-body">
+          <div class="dim">左の一覧から通話を選ぶと、会話・モデルトレース・引き継ぎカードを表示します。</div>
+        </div>
+      </section>
+    </div>
+  </div>
+
+  <script src="/calls.js"></script>
+</body>
+</html>
