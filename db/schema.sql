@@ -10,7 +10,8 @@ CREATE TABLE IF NOT EXISTS calls (
     intent          TEXT,                    -- final classified intent
     turn_count      INTEGER DEFAULT 0,
     total_cost_usd  REAL DEFAULT 0.0,
-    duration_ms     INTEGER
+    duration_ms     INTEGER,
+    review_status   TEXT NOT NULL DEFAULT 'new'  -- 'new' | 'processing' | 'archived' (operator board)
 );
 
 -- One row per caller utterance + agent response

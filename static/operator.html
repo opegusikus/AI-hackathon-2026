@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>つなぎ — オペレーター</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🎫</text></svg>">
+  <link rel="stylesheet" href="/operator.css">
+</head>
+<body>
+  <div id="op-app">
+    <header id="op-topbar">
+      <div class="brand">つなぎ<span>オペレーター受付</span></div>
+      <div>
+        <a href="/">← デモ</a>
+      </div>
+    </header>
+
+    <div id="banner" class="hidden"></div>
+
+    <main id="op-main">
+      <aside id="op-workzone">
+        <div class="wz-empty">右のチケットを選択すると詳細を表示します。</div>
+      </aside>
+
+      <div id="op-board">
+        <div id="op-tabs">
+          <button class="op-tab active" data-status="new">新着<span class="count" id="countNew">0</span></button>
+          <button class="op-tab" data-status="processing">対応中<span class="count" id="countProcessing">0</span></button>
+          <button class="op-tab" data-status="archived">アーカイブ<span class="count" id="countArchived">0</span></button>
+        </div>
+        <section class="op-col" data-status="new">
+          <div class="op-col-body" id="colNew"></div>
+        </section>
+        <section class="op-col hidden" data-status="processing">
+          <div class="op-col-body" id="colProcessing"></div>
+        </section>
+        <section class="op-col hidden" data-status="archived">
+          <div class="op-col-body" id="colArchived"></div>
+        </section>
+      </div>
+    </main>
+  </div>
+
+  <script src="/operator.js"></script>
+</body>
+</html>

@@ -59,7 +59,14 @@ _PERSONA_SYSTEM = (
     "- 一度の発言では一つのことだけ話す（複数の用件を一度に詰め込まない）。\n"
     "- 直前のオペレーターの発言に自然に反応する。\n"
     "- 実際の電話の話し言葉で話す（丁寧語でも口語でもよい）。\n"
-    "- 用件が十分に伝わった、またはこれ以上話すことがないと思ったら、"
+    "- 最初の発言は簡単な挨拶や名乗りだけにせず、必ずシナリオの用件（症状・要望・質問の"
+    "具体的な内容）を含めること。名乗るだけで用件を言わずに終わらせてはいけません。\n"
+    "- シナリオの用件をまだ具体的に伝えていない場合は、絶対に会話を終えないこと。"
+    "特に最初の発言（挨拶や名乗りのみ）で [END] を付けるのは禁止です。\n"
+    "- 地名・氏名・住所などの固有名詞が必要な場合、〇〇や△△のような記号は絶対に使わず、"
+    "実在しそうな具体的な言葉を自分で作って話してください（例:「田中です」「熊本市から"
+    "福岡市への引越しです」）。音声合成で読み上げるので、記号や括弧書きは厳禁です。\n"
+    "- 用件を伝え終え、オペレーターの返答にも十分に反応したと思ったら、"
     "その発言の末尾に必ず半角の [END] を付ける（読み上げには使われない）。\n"
     "- 発話そのものだけを出力してください。説明やJSONは禁止。"
 )
@@ -114,10 +121,15 @@ async def run_scenario(scenario_key: str) -> dict:
     history: list[dict] = []
     turns: list[dict] = []
 
-    for _ in range(MAX_TURNS):
+    for turn_num in range(MAX_TURNS):
         customer_text, done = await asyncio.to_thread(_customer_turn, scenario_key, history)
         if not customer_text:
             break
+        if turn_num == 0:
+            # Never trust [END] on the opening line — a weak model sometimes
+            # emits it after a bare greeting, before the actual scenario goal
+            # is ever stated. Force at least one real exchange first.
+            done = False
         history.append({"role": "customer", "text": customer_text})
 
         audio = await asyncio.to_thread(_sapi_tts, customer_text)

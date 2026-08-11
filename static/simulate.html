@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>つなぎ — AIテスト通話</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🤖</text></svg>">
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <div id="stats-app">
+    <header id="topbar">
+      <div class="brand">つなぎ<span>AIテスト通話</span></div>
+      <div class="callmeta">
+        <a href="/" class="mono">← デモ</a>
+        <a href="/calls.html" class="mono">🗂 履歴</a>
+        <a href="/stats.html" class="mono">📊 統計</a>
+        <a href="/operator" class="mono">🎫 オペレーター</a>
+      </div>
+    </header>
+
+    <div id="banner" class="hidden"></div>
+
+    <section class="panel">
+      <h2>AI同士のテスト通話 <span class="hint">AIが顧客役を演じ、実際のパイプライン（ASR→意図分類→ガード→検索→応答→TTS）を通します</span></h2>
+      <p class="dim" style="margin:8px 0 16px">
+        マイクは使いません。顧客役のAIが発話文を生成 → Windows音声合成で読み上げ →
+        本番と同じ /api/turn に送信、という流れで一往復ずつ進みます。
+        1シナリオあたり数十秒かかります。
+      </p>
+      <div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap">
+        <select id="scenarioSelect" class="mono"></select>
+        <button id="runBtn">▶ 実行</button>
+        <span id="simStatus" class="dim"></span>
+      </div>
+    </section>
+
+    <section id="resultPanel" class="panel hidden">
+      <h2 id="resultTitle"></h2>
+      <div id="resultBody"></div>
+    </section>
+  </div>
+
+  <script src="/simulate.js"></script>
+</body>
+</html>

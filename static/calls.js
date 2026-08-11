@@ -28,6 +28,7 @@ async function loadList(selectId) {
       <button class="call-item" data-id="${esc(c.id)}">
         <div class="ci-top">
           <span class="mono">${esc(c.id.slice(0, 8))}</span>
+          ${c.channel === "simulation" ? `<span class="tag intent">🤖 AIテスト</span>` : ""}
           ${c.outcome ? `<span class="ci-outcome oc-${esc(c.outcome)}">${esc(OUTCOME[c.outcome] || c.outcome)}</span>` : ""}
         </div>
         <div class="ci-sum">${c.summary ? esc(c.summary.slice(0, 60)) : (c.caller_name ? esc(c.caller_name) + "様" : "（引き継ぎカードなし）")}</div>

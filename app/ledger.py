@@ -31,6 +31,11 @@ def init_db(path) -> None:
     schema = _SCHEMA_PATH.read_text(encoding="utf-8")
     with _connect() as con:
         con.executescript(schema)
+        # CREATE TABLE IF NOT EXISTS above doesn't add columns to a DB that
+        # already existed pre-review_status. ALTER is a no-op once applied.
+        cols = {r["name"] for r in con.execute("PRAGMA table_info(calls)")}
+        if "review_status" not in cols:
+            con.execute("ALTER TABLE calls ADD COLUMN review_status TEXT NOT NULL DEFAULT 'new'")
 
 
 def _connect() -> sqlite3.Connection:
@@ -165,6 +170,21 @@ def end_call(call_id: str, outcome: str | None = None, intent: str | None = None
             (ended_at, outcome, intent, duration_ms, call_id),
         )
     recompute_call_totals(call_id)
+
+
+_REVIEW_STATUSES = {"new", "processing", "archived"}
+
+
+def set_review_status(call_id: str, status: str) -> bool:
+    """Move a ticket between the operator board's columns. Returns False for
+    an unknown status or call_id (caller decides how to surface that)."""
+    if status not in _REVIEW_STATUSES:
+        return False
+    with _connect() as con:
+        cur = con.execute(
+            "UPDATE calls SET review_status = ? WHERE id = ?", (status, call_id)
+        )
+        return cur.rowcount > 0
 
 
 def log_turn(call_id: str, turn_index: int, *, caller_text: str | None = None,

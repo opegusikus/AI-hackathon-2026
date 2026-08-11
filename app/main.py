@@ -16,9 +16,9 @@ import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI, File, Form, UploadFile
+from fastapi import Body, FastAPI, File, Form, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import Response
+from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from app import analytics, briefing, faq, ledger, pipeline, simulate, warmup
@@ -141,6 +141,28 @@ async def run_simulation(scenario_key: str):
         return await simulate.run_scenario(scenario_key)
     except ValueError as e:
         return Response(status_code=404, content=str(e))
+
+
+@app.get("/operator")
+async def operator_page():
+    """Serve the operator board at the clean /operator path (not /operator.html)."""
+    return FileResponse(STATIC_DIR / "operator.html")
+
+
+@app.get("/api/operator/board")
+async def get_operator_board():
+    """Finished calls grouped into new/processing/archived for the operator
+    ticket board. No cost fields — see analytics.operator_board()."""
+    return analytics.operator_board()
+
+
+@app.patch("/api/call/{call_id}/status")
+async def set_call_status(call_id: str, body: dict = Body(...)):
+    """Move a ticket between operator-board columns (drag and drop)."""
+    status = body.get("status")
+    if not ledger.set_review_status(call_id, status):
+        return Response(status_code=400, content="unknown status or call_id")
+    return {"call_id": call_id, "status": status}
 
 
 @app.get("/api/stats")

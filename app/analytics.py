@@ -99,6 +99,33 @@ def call_detail(call_id: str) -> dict:
     }
 
 
+_BOARD_COLUMNS = ("new", "processing", "archived")
+
+_BOARD_ROW_SQL = """
+SELECT c.id, c.started_at, c.ended_at, c.outcome, c.turn_count, c.review_status,
+       b.summary, b.caller_name, b.callback_phone, b.urgency
+  FROM calls c
+  LEFT JOIN briefings b ON b.call_id = c.id
+ WHERE c.ended_at IS NOT NULL AND c.turn_count > 0
+ ORDER BY c.ended_at DESC
+"""
+
+
+def operator_board() -> dict:
+    """Finished calls grouped into the operator board's three columns.
+
+    Deliberately excludes every cost/price field (total_cost_usd, jpy,
+    per-stage cost) — this view is for a human operator, not the cost demo.
+    """
+    with ledger._connect() as con:
+        rows = [dict(r) for r in con.execute(_BOARD_ROW_SQL).fetchall()]
+    board = {col: [] for col in _BOARD_COLUMNS}
+    for r in rows:
+        status = r.get("review_status") or "new"
+        board[status if status in board else "new"].append(r)
+    return board
+
+
 def stats() -> dict:
     with ledger._connect() as con:
         per_call = [dict(r) for r in con.execute(_PER_CALL, (ledger.JPY_RATE,)).fetchall()]

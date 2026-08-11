@@ -114,6 +114,7 @@ def generate(call_id: str) -> dict:
             callback_phone=None, urgency=brief["urgency"], suggested_reply=None,
         )
         ledger.end_call(call_id, outcome="abandoned")
+        ledger.set_review_status(call_id, "archived")  # nothing an operator can act on
         return brief
 
     outcome = "escalated" if any(t["escalated"] for t in turns) else "resolved"
@@ -157,4 +158,9 @@ def generate(call_id: str) -> dict:
         suggested_reply=brief["suggested_reply"],
     )
     ledger.end_call(call_id, outcome=outcome)
+    if not brief["caller_name"]:
+        # No name to call back with — an operator can't act on this ticket
+        # yet, so it doesn't belong in the 新着 queue. Still fully visible
+        # under アーカイブ, and draggable back out if a name turns up later.
+        ledger.set_review_status(call_id, "archived")
     return brief
