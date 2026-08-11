@@ -17,7 +17,7 @@ SELECT stage, served_model, COUNT(*) AS calls,
        SUM(prompt_tokens) AS in_tok, SUM(completion_tokens) AS out_tok,
        ROUND(SUM(cost_usd), 6) AS usd,
        ROUND(AVG(latency_ms))  AS avg_ms
-FROM llm_calls WHERE stage != 'warmup'
+FROM llm_calls WHERE stage NOT IN ('warmup', 'sim_customer')
 GROUP BY stage, served_model ORDER BY usd DESC
 """
 
@@ -26,7 +26,7 @@ SELECT stage, served_model,
        SUM(reasoning_tokens)  AS reasoning,
        SUM(completion_tokens) AS total_out,
        ROUND(100.0 * SUM(reasoning_tokens) / NULLIF(SUM(completion_tokens), 0), 1) AS pct
-FROM llm_calls WHERE stage != 'warmup'
+FROM llm_calls WHERE stage NOT IN ('warmup', 'sim_customer')
 GROUP BY stage, served_model ORDER BY reasoning DESC
 """
 
@@ -47,7 +47,7 @@ def call_list(limit: int = 50, include_empty: bool = False) -> list[dict]:
         rows = con.execute(
             f"""
             SELECT c.id, c.started_at, c.ended_at, c.outcome, c.turn_count,
-                   c.total_cost_usd, c.duration_ms,
+                   c.total_cost_usd, c.duration_ms, c.channel,
                    b.summary, b.caller_name, b.callback_phone, b.urgency
               FROM calls c
               LEFT JOIN briefings b ON b.call_id = c.id

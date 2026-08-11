@@ -92,8 +92,8 @@ function render(d) {
 
   const b = d.briefing;
   const u = ((b && b.urgency) || "").toLowerCase();
-  const uClass = { high: "u-high", normal: "u-normal", low: "u-low" }[u] || "u-normal";
-  const uLabel = { high: "高", normal: "中", low: "低" }[u] || "—";
+  const uClass = { high: "u-high", normal: "u-normal", low: "u-low", none: "u-none" }[u] || "u-none";
+  const uLabel = { high: "高", normal: "中", low: "低", none: "データなし" }[u] || "—";
   const card = b ? `
     <div class="oc-card">
       <h3>オペレーター引き継ぎカード</h3>

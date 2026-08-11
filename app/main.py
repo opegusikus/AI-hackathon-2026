@@ -21,7 +21,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import Response
 from fastapi.staticfiles import StaticFiles
 
-from app import analytics, briefing, faq, ledger, pipeline, warmup
+from app import analytics, briefing, faq, ledger, pipeline, simulate, warmup
 from app.llm import get_client
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -121,6 +121,26 @@ async def api_turn(call_id: str = Form(...), audio: UploadFile = File(...)):
 @app.post("/api/call/{call_id}/end")
 async def end_call(call_id: str):
     return briefing.generate(call_id)
+
+
+@app.get("/api/simulate/scenarios")
+async def list_scenarios():
+    """Available AI-vs-AI test scenarios, for the simulator page's dropdown."""
+    return {
+        "scenarios": [
+            {"key": k, "title": v["title"]} for k, v in simulate.SCENARIOS.items()
+        ]
+    }
+
+
+@app.post("/api/simulate/{scenario_key}")
+async def run_simulation(scenario_key: str):
+    """Run one AI-customer-vs-AI-agent scenario end to end (blocking; a few
+    turns x TTS+ASR+LLM, typically 15-40s). Dev/test tool, not the live call path."""
+    try:
+        return await simulate.run_scenario(scenario_key)
+    except ValueError as e:
+        return Response(status_code=404, content=str(e))
 
 
 @app.get("/api/stats")

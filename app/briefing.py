@@ -18,6 +18,11 @@ _SYSTEM = (
     "AI一次対応とお客様の通話記録を読み、人間のオペレーターが折り返し電話を"
     "かける際に必要な情報を、簡潔な引き継ぎカードにまとめます。"
     "録音を聞かなくても対応できる内容にしてください。\n"
+    "urgency（緊急度）は次の基準で厳密に判定してください:\n"
+    "- high: 破損・事故・安全に関わる訴え、当日/明日の引越しに関するトラブル、"
+    "催促やキャンセルの示唆、同じ苦情を複数ターン繰り返している場合\n"
+    "- normal: 折り返しが必要な一般的な予約変更・見積もり依頼・質問\n"
+    "- low: 情報提供のみで折り返しが本質的に不要、またはFAQで解決済みの場合\n"
     "次のキーを持つ厳密なJSONのみを出力してください（前後の説明やマークダウンは禁止）:\n"
     '{"summary": "2〜3文の日本語の要約", '
     '"caller_name": "分かれば氏名、なければnull", '
@@ -26,6 +31,18 @@ _SYSTEM = (
     '"key_facts": ["重要事実を短く箇条書き"], '
     '"suggested_reply": "折り返し時にオペレーターが言うべき一言"}'
 )
+
+# Deterministic safety net on top of the LLM's own urgency call: if the
+# caller's own words contain one of these, force "high" regardless of what
+# the model returned. Catches cases where the model under-calls urgency on
+# a short/ambiguous transcript. Only scans caller_text, never agent_text
+# (the agent itself says things like "明日ご連絡します" routinely).
+_URGENT_KEYWORDS = (
+    "今日", "明日", "壊れ", "破損", "事故", "危険", "怪我",
+    "苦情", "クレーム", "キャンセルします", "今すぐ", "至急",
+)
+
+_VALID_URGENCY = {"high", "normal", "low"}
 
 
 def _extract_json(text: str) -> dict:
@@ -60,12 +77,44 @@ def _empty_brief(call_id: str, status: str) -> dict:
     }
 
 
+def _no_data_brief(call_id: str) -> dict:
+    """The call connected and has turns, but the caller never actually said
+    anything usable (silence/no-input timeouts only). Distinct from "low"
+    urgency, which means "we looked at this and it's genuinely low
+    priority" — here there's nothing to assess at all."""
+    return {
+        "call_id": call_id, "status": "no_data",
+        "summary": "お客様の発話が記録されていません（応答なし、または通話がすぐに終了しました）。",
+        "caller_name": None, "callback_phone": None, "urgency": "none",
+        "key_facts": [], "suggested_reply": None,
+    }
+
+
+def _has_urgent_keywords(caller_blob: str) -> bool:
+    return any(k in caller_blob for k in _URGENT_KEYWORDS)
+
+
+def _validate_urgency(value) -> str:
+    urgency = str(value or "normal").lower()
+    return urgency if urgency in _VALID_URGENCY else "normal"
+
+
 def generate(call_id: str) -> dict:
     """Build the operator card, persist it, close the call, return it for the UI."""
     turns = ledger.get_turns(call_id)
     if not turns:
         ledger.end_call(call_id, outcome="abandoned")
         return _empty_brief(call_id, "empty")
+
+    caller_blob = "\n".join(t["caller_text"] or "" for t in turns)
+    if not caller_blob.strip():
+        brief = _no_data_brief(call_id)
+        ledger.save_briefing(
+            call_id, summary=brief["summary"], caller_name=None,
+            callback_phone=None, urgency=brief["urgency"], suggested_reply=None,
+        )
+        ledger.end_call(call_id, outcome="abandoned")
+        return brief
 
     outcome = "escalated" if any(t["escalated"] for t in turns) else "resolved"
     transcript = _build_transcript(turns)
@@ -84,9 +133,9 @@ def generate(call_id: str) -> dict:
     except (ValueError, json.JSONDecodeError):
         data = {}
 
-    urgency = str(data.get("urgency") or "normal").lower()
-    if urgency not in {"high", "normal", "low"}:
-        urgency = "normal"
+    urgency = _validate_urgency(data.get("urgency"))
+    if urgency != "high" and _has_urgent_keywords(caller_blob):
+        urgency = "high"
     key_facts = data.get("key_facts") or []
     if not isinstance(key_facts, list):
         key_facts = [str(key_facts)]

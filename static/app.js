@@ -482,8 +482,8 @@ async function resetCall() {
 
 function renderOperatorCard(b) {
   const u = (b.urgency || "").toLowerCase();
-  const uClass = { high: "u-high", normal: "u-normal", low: "u-low" }[u] || "u-normal";
-  const uLabel = { high: "高", normal: "中", low: "低" }[u] || "—";
+  const uClass = { high: "u-high", normal: "u-normal", low: "u-low", none: "u-none" }[u] || "u-none";
+  const uLabel = { high: "高", normal: "中", low: "低", none: "データなし" }[u] || "—";
   const facts = (b.key_facts && b.key_facts.length)
     ? `<ul class="oc-facts">${b.key_facts.map((f) => `<li>${escapeHtml(f)}</li>`).join("")}</ul>` : "—";
   const isStub = b.status === "stub";

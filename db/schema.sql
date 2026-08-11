@@ -62,7 +62,7 @@ CREATE TABLE IF NOT EXISTS briefings (
     summary        TEXT,                      -- 2-3 lines, Japanese
     caller_name    TEXT,                      -- masked
     callback_phone TEXT,                      -- masked
-    urgency        TEXT,                      -- high|normal|low
+    urgency        TEXT,                      -- high|normal|low|none (none = no caller data)
     suggested_reply TEXT,
     created_at     TEXT NOT NULL
 );

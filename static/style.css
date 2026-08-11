@@ -128,7 +128,7 @@ body {
 .oc-value { font-size: 18px; margin-top: 2px; }
 .oc-summary { font-size: 20px; line-height: 1.6; background: #fff; border: 1px solid #e2e6f0; border-radius: 10px; padding: 12px 14px; }
 .oc-urgency { display: inline-block; padding: 3px 12px; border-radius: 999px; font-weight: 800; font-size: 14px; }
-.u-high { background: #fde2e2; color: #b91c1c; } .u-normal { background: #e6effe; color: #1d4ed8; } .u-low { background: #e7f6ec; color: #15803d; }
+.u-high { background: #fde2e2; color: #b91c1c; } .u-normal { background: #e6effe; color: #1d4ed8; } .u-low { background: #e7f6ec; color: #15803d; } .u-none { background: #eceef1; color: #4b5563; }
 .oc-facts { margin: 6px 0 0; padding-left: 20px; } .oc-facts li { font-size: 16px; margin: 4px 0; }
 .oc-note { margin-top: 14px; font-size: 13px; color: #99a; }
 
