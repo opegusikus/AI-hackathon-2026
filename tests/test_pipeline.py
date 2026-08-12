@@ -7,7 +7,13 @@ information never received, asking for the wrong person's phone number, and
 re-asking for slots already collected.
 """
 
-from app.pipeline import NAME_FALLBACK_QUESTION, _ensure_name_ask, _escalation_note
+from app.pipeline import (
+    NAME_FALLBACK_QUESTION,
+    _ensure_name_ask,
+    _escalation_note,
+    init_state,
+    peek_state,
+)
 
 NAME = "お名前"
 PHONE = "お客様のお電話番号"
@@ -126,3 +132,23 @@ def test_skips_non_escalated_turns():
     state["missing_name_turns"] = 5
     reply = _ensure_name_ask(state, "はい、承知いたしました。", escalated=False, blocked=False)
     assert reply == "はい、承知いたしました。"
+
+
+# --- peek_state (used by briefing.py to read the raw phone slot) ----------
+# Must never fabricate state for a call it doesn't know about — briefing.py
+# relies on None meaning "no live state, fall back to the LLM's guess".
+
+def test_peek_state_returns_none_for_unknown_call():
+    assert peek_state("no-such-call-id") is None
+
+
+def test_peek_state_does_not_create_state():
+    peek_state("another-unknown-call-id")
+    assert peek_state("another-unknown-call-id") is None
+
+
+def test_peek_state_returns_the_real_state_once_initialized():
+    init_state("known-call-id")
+    state = peek_state("known-call-id")
+    assert state is not None
+    assert state["call_id"] == "known-call-id"

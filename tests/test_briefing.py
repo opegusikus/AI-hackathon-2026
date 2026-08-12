@@ -7,6 +7,7 @@ network, no LLM, no DB.
 from app.briefing import (
     _has_urgent_keywords,
     _no_data_brief,
+    _resolve_callback_phone,
     _validate_category,
     _validate_urgency,
 )
@@ -53,3 +54,27 @@ def test_validate_category_defaults_invalid_to_other():
     assert _validate_category("何かのカテゴリ") == "その他"
     assert _validate_category(None) == "その他"
     assert _validate_category("") == "その他"
+
+
+# --- callback_phone source of truth ----------------------------------------
+# agent_text is masked before it hits the DB, so the briefing LLM's own guess
+# is unreliable once it's reading back a masked transcript. The raw,
+# in-memory slot the pipeline tracked during the call must win whenever it's
+# available.
+
+def test_prefers_live_slot_over_llm_guess():
+    live_state = {"slots": {"phone": "090-1234-5678"}}
+    assert _resolve_callback_phone(live_state, "090-****-5678") == "090-1234-5678"
+
+
+def test_falls_back_to_llm_guess_when_state_is_gone():
+    assert _resolve_callback_phone(None, "090-1234-5678") == "090-1234-5678"
+
+
+def test_falls_back_to_llm_guess_when_slot_never_captured():
+    live_state = {"slots": {"phone": None}}
+    assert _resolve_callback_phone(live_state, "090-1234-5678") == "090-1234-5678"
+
+
+def test_returns_none_when_nothing_is_available():
+    assert _resolve_callback_phone(None, None) is None

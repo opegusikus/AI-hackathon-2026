@@ -8,7 +8,7 @@ we hand over to the operator, we do not replace them.
 import json
 import re
 
-from app import ledger
+from app import ledger, pipeline
 from app.llm import call_llm
 
 BRIEFING_MODEL = "anthropic/claude-sonnet-5"
@@ -113,6 +113,18 @@ def _validate_category(value) -> str:
     return category if category in _VALID_CATEGORIES else "その他"
 
 
+def _resolve_callback_phone(live_state: dict | None, llm_guess) -> str | None:
+    """agent_text is PII-masked before it reaches the DB, so the stored
+    transcript the briefing LLM reads has no real digits left — its own
+    guess would just echo the mask. Prefer the raw number the pipeline
+    already tracked in memory during the call (self-correcting: a caller
+    re-stating a number overwrites it). Falls back to the LLM's guess only
+    if the in-memory state is gone (e.g. a server restart mid-call)."""
+    if live_state and live_state.get("slots", {}).get("phone"):
+        return live_state["slots"]["phone"]
+    return llm_guess
+
+
 def generate(call_id: str) -> dict:
     """Build the operator card, persist it, close the call, return it for the UI."""
     turns = ledger.get_turns(call_id)
@@ -153,12 +165,14 @@ def generate(call_id: str) -> dict:
         urgency = "high"
     category = _validate_category(data.get("category"))
 
+    callback_phone = _resolve_callback_phone(pipeline.peek_state(call_id), data.get("callback_phone"))
+
     brief = {
         "call_id": call_id,
         "status": "ok",
         "summary": data.get("summary"),
         "caller_name": data.get("caller_name"),
-        "callback_phone": data.get("callback_phone"),
+        "callback_phone": callback_phone,
         "urgency": urgency,
         "category": category,
         "notes": data.get("notes"),

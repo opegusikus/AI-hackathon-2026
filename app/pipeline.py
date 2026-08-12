@@ -131,6 +131,13 @@ def get_state(call_id: str) -> dict:
     return _STATE.get(call_id) or init_state(call_id)
 
 
+def peek_state(call_id: str) -> dict | None:
+    """Like get_state(), but never creates a new entry. Used by briefing.py to
+    read the raw (unmasked) slot-tracked phone number without accidentally
+    fabricating empty state for a call it doesn't recognize."""
+    return _STATE.get(call_id)
+
+
 # --- stubs (replaced in later tickets) -----------------------------------
 
 def should_escalate(intent: str, confidence: float, has_faq_context: bool) -> bool:
@@ -491,10 +498,15 @@ async def process_turn(call_id: str, audio_bytes: bytes, audio_format: str = "wa
     # 5) tts
     reply_audio_b64 = await _tts(call_id, turn_index, reply_text, traces)
 
-    # persist the turn — caller text is PII-masked before it touches the DB.
+    # persist the turn — both sides PII-masked before touching the DB. The
+    # agent routinely echoes numbers back to confirm them ("090-1234-5678で
+    # 承知いたしました"), so agent_text needs the same masking caller_text
+    # gets or the caller's own confirmed number leaks straight back into
+    # storage. reply_text itself stays unmasked for TTS/the live response —
+    # only the copy written here changes.
     ledger.log_turn(
         call_id, turn_index, caller_text=guard.mask_pii(transcript),
-        agent_text=reply_text, intent=intent, confidence=confidence,
+        agent_text=guard.mask_pii(reply_text), intent=intent, confidence=confidence,
         escalated=escalated,
     )
     state["turn_index"] = turn_index + 1
