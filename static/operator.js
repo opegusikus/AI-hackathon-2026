@@ -55,6 +55,10 @@ function showError(msg) {
   b.classList.remove("hidden");
 }
 
+function clearError() {
+  $("banner").classList.add("hidden");
+}
+
 // ---- board ---------------------------------------------------------------
 
 async function loadBoard() {
@@ -234,8 +238,31 @@ function renderWorkzone(d) {
     </div>`;
 }
 
+// ---- system health banner (visible instead of only a console print) ----
+
+const HEALTH_POLL_MS = 30000;
+let healthDegraded = false;
+
+async function pollHealth() {
+  try {
+    const r = await fetch("/api/health");
+    const d = await r.json();
+    const degraded = d.status === "degraded";
+    if (degraded && !healthDegraded) {
+      showError(`⚠ システムに問題が発生している可能性があります（直近${d.recent_errors}件のエラー）。新規の通話が制限される場合があります。`);
+    } else if (!degraded && healthDegraded) {
+      clearError();
+    }
+    healthDegraded = degraded;
+  } catch (_) {
+    // health poll itself failing isn't worth alarming the operator over
+  }
+}
+
 // ---- init -----------------------------------------------------------------
 
 wireTabs();
 loadBoard();
 pollTimer = setInterval(loadBoard, 12000);
+pollHealth();
+setInterval(pollHealth, HEALTH_POLL_MS);

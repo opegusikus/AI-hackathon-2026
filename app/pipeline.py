@@ -17,6 +17,8 @@ import asyncio
 import base64
 import json
 import re
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 from app import faq, guard, ledger
 from app.llm import call_llm
@@ -123,6 +125,7 @@ def init_state(call_id: str) -> dict:
         "intent": None,
         "slots": {"name": None, "phone": None, "date": None},
         "resolved": False,
+        "consecutive_failures": 0,
     }
     return _STATE[call_id]
 
@@ -411,105 +414,192 @@ async def _tts(call_id, turn_index, text, traces) -> str:
 
 # --- public entry point --------------------------------------------------
 
+PIPELINE_ERROR_MESSAGE = (
+    "申し訳ございません。只今システムが混み合っております。"
+    "お手数ですが、少し経ってからもう一度お試しいただけますでしょうか。"
+)
+
+# After this many pipeline failures IN A ROW for the same call, stop
+# repeating the generic apology (a caller stuck hearing it every turn with
+# no resolution is worse than being direct about the outage).
+MAX_CONSECUTIVE_FAILURES = 2
+
+BUSINESS_HOURS_START = 9
+BUSINESS_HOURS_END = 18
+_JST = timezone(timedelta(hours=9))
+
+# Don't tell the caller to call back — keep them "on the line" for a human.
+# This demo has no live-transfer mechanism, so the honest equivalent of
+# "hand off to a person" is: don't end the call, and make sure the ticket
+# is impossible for an operator to miss.
+CONNECTING_MESSAGE = (
+    "申し訳ございません、システムに一時的な問題が発生しております。"
+    "担当者にお繋ぎいたしますので、少々そのままお待ちください。"
+)
+# Outside business hours nobody's there to hand off to anyway, so ending the
+# call here is fine. Pre-recorded, NOT generated live — this fires exactly
+# when the TTS API might also be the thing that's down, so speaking it can't
+# depend on a working API call.
+CLOSED_MESSAGE = (
+    "申し訳ございません。ただいまシステムに問題が発生しており、"
+    "また営業時間外のため、お電話を承ることができません。"
+    "営業時間は9時から18時です。恐れ入りますが、営業時間内に改めておかけ直しください。"
+)
+_CLOSED_AUDIO_PATH = Path(__file__).resolve().parents[1] / "static" / "closed.wav"
+
+
+def _is_business_hours() -> bool:
+    return BUSINESS_HOURS_START <= datetime.now(_JST).hour < BUSINESS_HOURS_END
+
+
+def _closed_audio_b64() -> str | None:
+    try:
+        return base64.b64encode(_CLOSED_AUDIO_PATH.read_bytes()).decode("ascii")
+    except OSError:
+        return None
+
+
 async def process_turn(call_id: str, audio_bytes: bytes, audio_format: str = "wav") -> dict:
     """Run one caller turn end to end. Returns the Stage-2 turn JSON."""
     state = get_state(call_id)
     turn_index = state["turn_index"]
     traces: list[dict] = []
 
-    # 0) budget caps — end the call politely on breach (denial-of-wallet guard).
-    ok, reason = guard.check_budgets(call_id, state)
-    if not ok:
-        reply_text = guard.BUDGET_CLOSING
-        reply_audio_b64 = await _tts(call_id, turn_index, reply_text, traces)
-        ledger.log_turn(call_id, turn_index, caller_text=None,
-                        agent_text=reply_text, intent="budget", escalated=True)
-        state["turn_index"] = turn_index + 1
-        return _turn_response(call_id, turn_index, "", "budget", reply_text,
-                              reply_audio_b64, True, traces,
-                              ended=True, budget_reason=reason)
+    try:
+        # 0) budget caps — end the call politely on breach (denial-of-wallet guard).
+        ok, reason = guard.check_budgets(call_id, state)
+        if not ok:
+            reply_text = guard.BUDGET_CLOSING
+            reply_audio_b64 = await _tts(call_id, turn_index, reply_text, traces)
+            ledger.log_turn(call_id, turn_index, caller_text=None,
+                            agent_text=reply_text, intent="budget", escalated=True)
+            state["turn_index"] = turn_index + 1
+            return _turn_response(call_id, turn_index, "", "budget", reply_text,
+                                  reply_audio_b64, True, traces,
+                                  ended=True, budget_reason=reason)
 
-    audio_b64 = base64.b64encode(audio_bytes).decode("ascii")
+        audio_b64 = base64.b64encode(audio_bytes).decode("ascii")
 
-    # 1) transcribe (audio -> text) with the accurate model
-    transcript = await _transcribe(call_id, turn_index, audio_b64, audio_format, traces)
+        # 1) transcribe (audio -> text) with the accurate model
+        transcript = await _transcribe(call_id, turn_index, audio_b64, audio_format, traces)
 
-    # 1b) ASR-failure guard: empty (couldn't hear) or a run of audio timestamps
-    #     ("00:00 00:01 …"). Don't store or act on garbage — ask to repeat, no
-    #     classify/guard/retrieve/reply calls.
-    if not transcript or _looks_like_timestamps(transcript):
-        reply_audio_b64 = await _tts(call_id, turn_index, ASR_RETRY_MESSAGE, traces)
-        ledger.log_turn(call_id, turn_index, caller_text=None,
-                        agent_text=ASR_RETRY_MESSAGE, intent="unclear", escalated=True)
-        state["turn_index"] = turn_index + 1
-        return _turn_response(call_id, turn_index, "", "unclear",
-                              ASR_RETRY_MESSAGE, reply_audio_b64, True, traces)
+        # 1b) ASR-failure guard: empty (couldn't hear) or a run of audio timestamps
+        #     ("00:00 00:01 …"). Don't store or act on garbage — ask to repeat, no
+        #     classify/guard/retrieve/reply calls.
+        if not transcript or _looks_like_timestamps(transcript):
+            reply_audio_b64 = await _tts(call_id, turn_index, ASR_RETRY_MESSAGE, traces)
+            ledger.log_turn(call_id, turn_index, caller_text=None,
+                            agent_text=ASR_RETRY_MESSAGE, intent="unclear", escalated=True)
+            state["turn_index"] = turn_index + 1
+            return _turn_response(call_id, turn_index, "", "unclear",
+                                  ASR_RETRY_MESSAGE, reply_audio_b64, True, traces)
 
-    # 1c) classify intent / slots / confidence on the text (cheap model)
-    meta = await _classify(call_id, turn_index, transcript, traces)
-    intent = meta["intent"]
-    confidence = meta["confidence"]
-    asr = meta  # slots consumed below
+        # 1c) classify intent / slots / confidence on the text (cheap model)
+        meta = await _classify(call_id, turn_index, transcript, traces)
+        intent = meta["intent"]
+        confidence = meta["confidence"]
+        asr = meta  # slots consumed below
 
-    # 2) guard — real prompt-injection / abuse screen on the transcript.
-    verdict, guard_trace = await asyncio.to_thread(
-        guard.screen, transcript, call_id=call_id, turn_index=turn_index,
-    )
-    if guard_trace:
-        traces.append(guard_trace)
-    blocked = verdict["verdict"] == "BLOCK"
-
-    # record the caller turn (raw, in-memory) + accumulate slots
-    state["turns"].append({"role": "caller", "text": transcript})
-    state["intent"] = intent
-    for k, v in (asr.get("slots") or {}).items():
-        if k in state["slots"] and v:
-            state["slots"][k] = v
-
-    if blocked:
-        # Skip retrieve + reply entirely — the blocked path is cheaper than the
-        # normal path (ties #7 to #6) and gives no injection surface.
-        reply_text = guard.BLOCK_REFUSAL
-        escalated = True
-    else:
-        # 3) retrieve (real RAG)
-        faq_hits, retrieve_trace = await asyncio.to_thread(
-            faq.search, transcript, 3, call_id=call_id, turn_index=turn_index,
+        # 2) guard — real prompt-injection / abuse screen on the transcript.
+        verdict, guard_trace = await asyncio.to_thread(
+            guard.screen, transcript, call_id=call_id, turn_index=turn_index,
         )
-        if retrieve_trace:
-            traces.append(retrieve_trace)
-        faq_context = [f"Q: {e['q']}\nA: {e['a']}" for e, _score in faq_hits]
-        top_score = faq_hits[0][1] if faq_hits else 0.0
-        escalated = should_escalate(intent, confidence, bool(faq_context))
+        if guard_trace:
+            traces.append(guard_trace)
+        blocked = verdict["verdict"] == "BLOCK"
 
-        # 4) reply — confident FAQ hit speaks the canned YAML (no LLM); otherwise
-        #    a grounded LLM reply or a polite, slot-gathering escalation.
-        if FAQ_DIRECT_ENABLED and not escalated and faq_hits and top_score >= FAQ_DIRECT_THRESHOLD:
-            reply_text = faq_hits[0][0]["a"]
-            traces.append(_direct_reply_trace())
+        # record the caller turn (raw, in-memory) + accumulate slots
+        state["turns"].append({"role": "caller", "text": transcript})
+        state["intent"] = intent
+        for k, v in (asr.get("slots") or {}).items():
+            if k in state["slots"] and v:
+                state["slots"][k] = v
+
+        if blocked:
+            # Skip retrieve + reply entirely — the blocked path is cheaper than the
+            # normal path (ties #7 to #6) and gives no injection surface.
+            reply_text = guard.BLOCK_REFUSAL
+            escalated = True
         else:
-            reply_text = await _reply(
-                call_id, turn_index, state, intent,
-                [] if escalated else faq_context, escalated, traces,
+            # 3) retrieve (real RAG)
+            faq_hits, retrieve_trace = await asyncio.to_thread(
+                faq.search, transcript, 3, call_id=call_id, turn_index=turn_index,
             )
-    reply_text = _ensure_name_ask(state, reply_text, escalated, blocked)
-    state["turns"].append({"role": "agent", "text": reply_text})
+            if retrieve_trace:
+                traces.append(retrieve_trace)
+            faq_context = [f"Q: {e['q']}\nA: {e['a']}" for e, _score in faq_hits]
+            top_score = faq_hits[0][1] if faq_hits else 0.0
+            escalated = should_escalate(intent, confidence, bool(faq_context))
 
-    # 5) tts
-    reply_audio_b64 = await _tts(call_id, turn_index, reply_text, traces)
+            # 4) reply — confident FAQ hit speaks the canned YAML (no LLM); otherwise
+            #    a grounded LLM reply or a polite, slot-gathering escalation.
+            if FAQ_DIRECT_ENABLED and not escalated and faq_hits and top_score >= FAQ_DIRECT_THRESHOLD:
+                reply_text = faq_hits[0][0]["a"]
+                traces.append(_direct_reply_trace())
+            else:
+                reply_text = await _reply(
+                    call_id, turn_index, state, intent,
+                    [] if escalated else faq_context, escalated, traces,
+                )
+        reply_text = _ensure_name_ask(state, reply_text, escalated, blocked)
+        state["turns"].append({"role": "agent", "text": reply_text})
 
-    # persist the turn — both sides PII-masked before touching the DB. The
-    # agent routinely echoes numbers back to confirm them ("090-1234-5678で
-    # 承知いたしました"), so agent_text needs the same masking caller_text
-    # gets or the caller's own confirmed number leaks straight back into
-    # storage. reply_text itself stays unmasked for TTS/the live response —
-    # only the copy written here changes.
-    ledger.log_turn(
-        call_id, turn_index, caller_text=guard.mask_pii(transcript),
-        agent_text=guard.mask_pii(reply_text), intent=intent, confidence=confidence,
-        escalated=escalated,
-    )
-    state["turn_index"] = turn_index + 1
+        # 5) tts
+        reply_audio_b64 = await _tts(call_id, turn_index, reply_text, traces)
 
-    return _turn_response(call_id, turn_index, transcript, intent, reply_text,
-                          reply_audio_b64, escalated, traces, blocked=blocked)
+        # persist the turn — both sides PII-masked before touching the DB. The
+        # agent routinely echoes numbers back to confirm them ("090-1234-5678で
+        # 承知いたしました"), so agent_text needs the same masking caller_text
+        # gets or the caller's own confirmed number leaks straight back into
+        # storage. reply_text itself stays unmasked for TTS/the live response —
+        # only the copy written here changes.
+        ledger.log_turn(
+            call_id, turn_index, caller_text=guard.mask_pii(transcript),
+            agent_text=guard.mask_pii(reply_text), intent=intent, confidence=confidence,
+            escalated=escalated,
+        )
+        state["turn_index"] = turn_index + 1
+        state["consecutive_failures"] = 0  # this turn made it through cleanly
+
+        return _turn_response(call_id, turn_index, transcript, intent, reply_text,
+                              reply_audio_b64, escalated, traces, blocked=blocked)
+
+    except Exception as e:
+        # Any stage above can still raise once BOTH the primary and fallback
+        # model attempts are exhausted (call_llm retries once, then gives up)
+        # — e.g. a sustained OrcaRouter degradation/outage. A live caller
+        # can't be left on a request that eventually 500s. Print it — this
+        # was previously swallowed silently, which meant diagnosing a real
+        # incident required digging through the DB instead of just reading
+        # the console.
+        print(f"[pipeline] turn {turn_index} for call {call_id} failed: "
+              f"{type(e).__name__}: {e}", flush=True)
+        state["consecutive_failures"] = state.get("consecutive_failures", 0) + 1
+
+        ended = False
+        if state["consecutive_failures"] >= MAX_CONSECUTIVE_FAILURES:
+            if _is_business_hours():
+                reply_text = CONNECTING_MESSAGE
+                reply_audio_b64 = None
+                try:
+                    reply_audio_b64 = await _tts(call_id, turn_index, reply_text, traces)
+                except Exception:
+                    pass  # even TTS is down — a text-only reply still beats a 500
+            else:
+                reply_text = CLOSED_MESSAGE
+                reply_audio_b64 = _closed_audio_b64()
+                ended = True
+        else:
+            # First failure — might just be a one-off blip, keep it generic.
+            reply_text = PIPELINE_ERROR_MESSAGE
+            reply_audio_b64 = None
+            try:
+                reply_audio_b64 = await _tts(call_id, turn_index, reply_text, traces)
+            except Exception:
+                pass
+
+        ledger.log_turn(call_id, turn_index, caller_text=None,
+                        agent_text=reply_text, intent="error", escalated=True)
+        state["turn_index"] = turn_index + 1
+        return _turn_response(call_id, turn_index, "", "error",
+                              reply_text, reply_audio_b64, True, traces, ended=ended)

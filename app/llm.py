@@ -17,6 +17,16 @@ from app import ledger
 
 BASE_URL = "https://api.orcarouter.ai/v1"
 
+# Bounds every request. Without this the SDK's own default (~10 minutes) is
+# what actually limits a hung call — seen for real: a single transcribe call
+# took 439s while OrcaRouter was degraded, and the next turn then sat for
+# 15+ minutes with no failure, no retry, nothing. call_llm() already retries
+# once on a fallback model on error, so a bounded timeout here turns "block
+# for up to 10 minutes" into "worst case ~2x this, then fail over." That's
+# not just a dev-tool nicety — on a REAL phone call nobody waits 7 minutes
+# for a reply, they hang up.
+REQUEST_TIMEOUT_S = float(os.environ.get("ORCAROUTER_TIMEOUT_S", "25"))
+
 _client: OpenAI | None = None
 
 # Stage -> model override, used ONLY by the T-08 cost A/B experiment to force
@@ -32,7 +42,15 @@ def get_client() -> OpenAI:
         api_key = os.environ.get("ORCAROUTER_API_KEY")
         if not api_key:
             raise RuntimeError("ORCAROUTER_API_KEY not set (see .env.example).")
-        _client = OpenAI(base_url=BASE_URL, api_key=api_key)
+        # max_retries=0: the SDK's own default (2) silently retries the SAME
+        # request against the SAME model before raising — which compounds
+        # with the timeout (25s became ~75s in practice) and duplicates what
+        # call_llm() already does deliberately: retry once on a DIFFERENT,
+        # fallback model. Let call_llm own all retry decisions.
+        _client = OpenAI(
+            base_url=BASE_URL, api_key=api_key,
+            timeout=REQUEST_TIMEOUT_S, max_retries=0,
+        )
     return _client
 
 

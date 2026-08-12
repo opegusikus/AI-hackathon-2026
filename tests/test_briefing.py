@@ -5,9 +5,12 @@ network, no LLM, no DB.
 """
 
 from app.briefing import (
+    _apply_flag_note,
     _has_urgent_keywords,
     _no_data_brief,
     _resolve_callback_phone,
+    _sanitize_phone,
+    _sanitize_text,
     _validate_category,
     _validate_urgency,
 )
@@ -78,3 +81,69 @@ def test_falls_back_to_llm_guess_when_slot_never_captured():
 
 def test_returns_none_when_nothing_is_available():
     assert _resolve_callback_phone(None, None) is None
+
+
+# --- flagging a second-pass guard.screen() BLOCK on the full transcript ----
+
+def test_flag_note_untouched_when_not_flagged():
+    assert _apply_flag_note("既存の備考", False) == "既存の備考"
+    assert _apply_flag_note(None, False) is None
+
+
+def test_flag_note_prepended_when_flagged():
+    n = _apply_flag_note("既存の備考", True)
+    assert n.startswith("⚠")
+    assert "既存の備考" in n
+
+
+def test_flag_note_works_with_no_existing_notes():
+    n = _apply_flag_note(None, True)
+    assert n.startswith("⚠")
+
+
+# --- sanitizing the free-text fields (defense in depth) --------------------
+
+def test_sanitize_text_passes_through_short_text():
+    assert _sanitize_text("田中", 40) == "田中"
+
+
+def test_sanitize_text_strips_html_tags():
+    assert _sanitize_text("<script>alert(1)</script>田中", 40) == "alert(1)田中"
+
+
+def test_sanitize_text_truncates_long_text():
+    long_text = "あ" * 500
+    result = _sanitize_text(long_text, 300)
+    assert len(result) == 301  # 300 chars + the "…" marker
+    assert result.endswith("…")
+
+
+def test_sanitize_text_handles_empty_input():
+    assert _sanitize_text(None, 40) is None
+    assert _sanitize_text("", 40) is None
+
+
+def test_sanitize_phone_accepts_phone_shaped_strings():
+    assert _sanitize_phone("090-1234-5678") == "090-1234-5678"
+    assert _sanitize_phone("090 1234 5678") == "090 1234 5678"
+
+
+def test_sanitize_phone_rejects_commentary():
+    """Seen for real: the LLM tacked explanatory text onto its own guess —
+    useless in a field an operator is meant to dial."""
+    garbled = "090-1234-51679（11桁で桁数異常のため要確認、当初申告は090-****-5678）"
+    assert _sanitize_phone(garbled) is None
+
+
+def test_sanitize_phone_rejects_masked_placeholder():
+    assert _sanitize_phone("090xxxxxxxx") is None
+
+
+def test_sanitize_phone_handles_empty_input():
+    assert _sanitize_phone(None) is None
+    assert _sanitize_phone("") is None
+
+
+def test_resolve_callback_phone_sanitizes_the_fallback_guess():
+    garbled = "090-1234-51679（11桁で桁数異常のため要確認）"
+    assert _resolve_callback_phone(None, garbled) is None

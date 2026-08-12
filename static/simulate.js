@@ -30,24 +30,88 @@ async function loadScenarios() {
   }
 }
 
+let currentJobId = null;
+let pollTimer = null;
+
+const STATUS_LABEL = {
+  running: "実行中",
+  done: "完了",
+  error: "エラー",
+  cancelled: "キャンセル済み",
+};
+
+function setRunning(running) {
+  $("runBtn").disabled = running;
+  $("scenarioSelect").disabled = running;
+  $("cancelBtn")?.classList.toggle("hidden", !running);
+}
+
 async function runScenario() {
   const key = $("scenarioSelect").value;
   if (!key) return;
-  $("runBtn").disabled = true;
-  $("scenarioSelect").disabled = true;
-  $("simStatus").textContent = "実行中…（数十秒かかります）";
+  setRunning(true);
+  $("simStatus").textContent = "開始しています…";
   $("resultPanel").classList.add("hidden");
 
   try {
     const r = await fetch("/api/simulate/" + encodeURIComponent(key), { method: "POST" });
     if (!r.ok) throw new Error("HTTP " + r.status);
-    render(await r.json());
+    const { job_id } = await r.json();
+    currentJobId = job_id;
+    pollTimer = setInterval(pollJob, 2000);
+    pollJob();
   } catch (e) {
-    showError("シミュレーションに失敗しました: " + e.message);
-  } finally {
-    $("runBtn").disabled = false;
-    $("scenarioSelect").disabled = false;
+    showError("シミュレーションを開始できませんでした: " + e.message);
+    setRunning(false);
     $("simStatus").textContent = "";
+  }
+}
+
+async function pollJob() {
+  if (!currentJobId) return;
+  try {
+    const r = await fetch("/api/simulate/jobs/" + encodeURIComponent(currentJobId));
+    if (!r.ok) throw new Error("HTTP " + r.status);
+    const job = await r.json();
+
+    if (job.turns && job.turns.length) render(job);
+
+    if (job.status === "running") {
+      $("simStatus").textContent = `${STATUS_LABEL.running}…（ターン${job.turns.length}まで完了。数十秒〜数分かかることがあります）`;
+      return;
+    }
+
+    clearInterval(pollTimer);
+    pollTimer = null;
+    setRunning(false);
+    if (job.status === "done") {
+      $("simStatus").textContent = "";
+    } else if (job.status === "cancelled") {
+      $("simStatus").textContent = STATUS_LABEL.cancelled;
+    } else {
+      $("simStatus").textContent = "";
+      showError("シミュレーションでエラーが発生しました: " + (job.error || "unknown"));
+    }
+    currentJobId = null;
+  } catch (e) {
+    clearInterval(pollTimer);
+    pollTimer = null;
+    setRunning(false);
+    currentJobId = null;
+    showError("進捗の取得に失敗しました: " + e.message);
+  }
+}
+
+async function cancelScenario() {
+  if (!currentJobId) return;
+  const btn = $("cancelBtn");
+  if (btn) btn.disabled = true;
+  try {
+    await fetch(`/api/simulate/jobs/${encodeURIComponent(currentJobId)}/cancel`, { method: "POST" });
+  } catch (e) {
+    showError("キャンセルに失敗しました: " + e.message);
+  } finally {
+    if (btn) btn.disabled = false;
   }
 }
 
@@ -92,11 +156,12 @@ function render(d) {
     ${card}
     <h3 class="sec">往復ごとの詳細</h3>
     ${turns || '<div class="dim">ターンがありませんでした</div>'}
-    <div class="readonly-note">
+    ${d.call_id ? `<div class="readonly-note">
       <a href="/calls.html?id=${encodeURIComponent(d.call_id)}">🗂 この通話の完全な記録（モデルトレース含む）を履歴で見る →</a>
-    </div>`;
+    </div>` : ""}`;
   $("resultPanel").classList.remove("hidden");
 }
 
-$("runBtn").addEventListener("click", runScenario);
 loadScenarios();
+$("runBtn").addEventListener("click", runScenario);
+$("cancelBtn")?.addEventListener("click", cancelScenario);

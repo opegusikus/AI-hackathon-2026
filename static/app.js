@@ -123,6 +123,12 @@ async function newCall() {
   els.end.disabled = false;
   try {
     const r = await fetch("/api/call", { method: "POST" });
+    if (r.status === 503) {
+      showError("現在システムが混み合っております。しばらくしてから再度お試しください。");
+      state.ended = true;
+      return;
+    }
+    if (!r.ok) throw new Error("HTTP " + r.status);
     const d = await r.json();
     state.callId = d.call_id;
     els.callId.textContent = d.call_id.slice(0, 8);
@@ -551,8 +557,8 @@ function renderOperatorCard(b) {
     <div class="oc-row"><div class="oc-label">要約</div>
       <div class="oc-summary">${b.summary ? escapeHtml(b.summary) : "（要約は生成されませんでした）"}</div></div>
     <div class="oc-row" style="display:flex;gap:28px">
-      <div><div class="oc-label">お名前</div><div class="oc-value">${b.caller_name || "—"}</div></div>
-      <div><div class="oc-label">折り返し番号</div><div class="oc-value">${b.callback_phone || "—"}</div></div>
+      <div><div class="oc-label">お名前</div><div class="oc-value">${b.caller_name ? escapeHtml(b.caller_name) : "—"}</div></div>
+      <div><div class="oc-label">折り返し番号</div><div class="oc-value">${b.callback_phone ? escapeHtml(b.callback_phone) : "—"}</div></div>
       <div><div class="oc-label">緊急度</div><div class="oc-value"><span class="oc-urgency ${uClass}">${uLabel}</span></div></div>
       ${b.category ? `<div><div class="oc-label">分類</div><div class="oc-value">${escapeHtml(b.category)}</div></div>` : ""}
     </div>
@@ -631,4 +637,27 @@ els.modeToggle.addEventListener("click", toggleMode);
 els.end.addEventListener("click", endCall);
 els.reset.addEventListener("click", resetCall);
 
+// ---- system health banner (visible instead of only a console print) ----
+
+const HEALTH_POLL_MS = 30000;
+let healthDegraded = false;
+
+async function pollHealth() {
+  try {
+    const r = await fetch("/api/health");
+    const d = await r.json();
+    const degraded = d.status === "degraded";
+    if (degraded && !healthDegraded) {
+      showError(`⚠ システムに問題が発生している可能性があります（直近${d.recent_errors}件のエラー）。新規の通話開始が制限される場合があります。`);
+    } else if (!degraded && healthDegraded) {
+      clearError();
+    }
+    healthDegraded = degraded;
+  } catch (_) {
+    // health poll itself failing isn't worth alarming the user over
+  }
+}
+
 initIdle();
+pollHealth();
+setInterval(pollHealth, HEALTH_POLL_MS);

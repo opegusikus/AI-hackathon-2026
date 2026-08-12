@@ -92,9 +92,18 @@ def _derive_format(filename: str | None, content_type: str | None) -> str:
     return "wav"  # curl-with-a-WAV is the T-03 done-when default
 
 
+# 3+ failed llm_calls rows in the last 5 minutes -> treat OrcaRouter as
+# degraded. One isolated failure (primary attempt failing while the fallback
+# still succeeds) shouldn't trip this; a real outage produces a burst.
+DEGRADED_ERROR_THRESHOLD = 3
+DEGRADED_WINDOW_MINUTES = 5
+
+
 @app.get("/api/health")
 async def health():
-    return {"status": "ok"}
+    n = analytics.recent_error_count(DEGRADED_WINDOW_MINUTES)
+    status = "degraded" if n >= DEGRADED_ERROR_THRESHOLD else "ok"
+    return {"status": status, "recent_errors": n}
 
 
 # Silence noisy 404s from automatic browser probes (favicon is also set inline
@@ -106,6 +115,15 @@ async def _devtools_probe():
 
 @app.post("/api/call")
 async def create_call():
+    # Don't let a customer walk into a conversation the system can't
+    # actually carry — check health before minting the call, not after the
+    # first turn fails.
+    n = analytics.recent_error_count(DEGRADED_WINDOW_MINUTES)
+    if n >= DEGRADED_ERROR_THRESHOLD:
+        return Response(
+            status_code=503,
+            content="system degraded — recent LLM failures exceeded threshold",
+        )
     call_id = ledger.start_call(channel="browser")
     pipeline.init_state(call_id)
     return {"call_id": call_id}
@@ -135,12 +153,31 @@ async def list_scenarios():
 
 @app.post("/api/simulate/{scenario_key}")
 async def run_simulation(scenario_key: str):
-    """Run one AI-customer-vs-AI-agent scenario end to end (blocking; a few
-    turns x TTS+ASR+LLM, typically 15-40s). Dev/test tool, not the live call path."""
+    """Start one AI-customer-vs-AI-agent scenario as a background job and
+    return immediately — a full run can legitimately take minutes (several
+    turns x TTS+ASR+LLM each), so the caller polls /api/simulate/jobs/{id}
+    for progress instead of blocking on one request. Dev/test tool, not the
+    live call path."""
     try:
-        return await simulate.run_scenario(scenario_key)
+        job_id = simulate.start_job(scenario_key)
     except ValueError as e:
         return Response(status_code=404, content=str(e))
+    return {"job_id": job_id}
+
+
+@app.get("/api/simulate/jobs/{job_id}")
+async def get_simulation_job(job_id: str):
+    job = simulate.get_job(job_id)
+    if job is None:
+        return Response(status_code=404, content="unknown job_id")
+    return job
+
+
+@app.post("/api/simulate/jobs/{job_id}/cancel")
+async def cancel_simulation_job(job_id: str):
+    if not simulate.cancel_job(job_id):
+        return Response(status_code=404, content="unknown or already-finished job_id")
+    return {"job_id": job_id, "status": "cancelling"}
 
 
 @app.get("/operator")

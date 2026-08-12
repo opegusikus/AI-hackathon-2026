@@ -36,6 +36,26 @@ FROM calls
 """
 
 
+def recent_error_count(minutes: int = 5) -> int:
+    """Failed llm_calls rows in the last N minutes, any stage. Cheap — reads
+    what call_llm() already writes on every attempt (including failures), no
+    extra live probe request that could itself hang."""
+    with ledger._connect() as con:
+        row = con.execute(
+            # ledger._utcnow() stores 'T'-separated ISO timestamps
+            # ("...T16:18:33.10+00:00"); datetime('now', ...) produces a
+            # space-separated one ("...16:18:33"). Comparing those as
+            # strings is silently wrong ('T' > ' ' in ASCII, so every stored
+            # row compares as "newer" than any threshold, no matter how old
+            # it actually is) — strftime with a matching 'T' format avoids it.
+            "SELECT COUNT(*) AS n FROM llm_calls "
+            "WHERE error IS NOT NULL "
+            "AND created_at > strftime('%Y-%m-%dT%H:%M:%S', 'now', ?)",
+            (f"-{int(minutes)} minutes",),
+        ).fetchone()
+    return row["n"] or 0
+
+
 def call_list(limit: int = 50, include_empty: bool = False) -> list[dict]:
     """Recent calls, newest first — the operator's inbox view.
 
