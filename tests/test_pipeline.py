@@ -7,7 +7,7 @@ information never received, asking for the wrong person's phone number, and
 re-asking for slots already collected.
 """
 
-from app.pipeline import _escalation_note
+from app.pipeline import NAME_FALLBACK_QUESTION, _ensure_name_ask, _escalation_note
 
 NAME = "お名前"
 PHONE = "お客様のお電話番号"
@@ -75,3 +75,54 @@ def test_says_obtained_not_merely_asked():
     assert "取得できていない" in n
     assert "伺っていない" not in n
     assert "取得済みとして扱わないでください" in n
+
+
+# --- deterministic name-ask fallback (_ensure_name_ask) --------------------
+# Guards a real call where the reply LLM answered the caller's tangential
+# questions for 6 turns straight and never once asked for a name, despite
+# _escalation_note() correctly instructing it to every turn.
+
+def fresh_state():
+    return {"slots": {"name": None, "phone": None, "date": None}}
+
+
+def test_does_not_fire_before_threshold():
+    state = fresh_state()
+    reply = _ensure_name_ask(state, "承知いたしました。", escalated=True, blocked=False)
+    assert reply == "承知いたしました。"
+
+
+def test_fires_once_threshold_reached():
+    state = fresh_state()
+    _ensure_name_ask(state, "承知いたしました。", escalated=True, blocked=False)
+    reply = _ensure_name_ask(state, "かしこまりました。", escalated=True, blocked=False)
+    assert NAME_FALLBACK_QUESTION in reply
+
+
+def test_does_not_double_ask_if_model_already_asked():
+    state = fresh_state()
+    state["missing_name_turns"] = 5
+    reply = _ensure_name_ask(state, "お名前を伺ってもよろしいでしょうか。", escalated=True, blocked=False)
+    assert reply == "お名前を伺ってもよろしいでしょうか。"
+
+
+def test_resets_once_name_is_captured():
+    state = fresh_state()
+    _ensure_name_ask(state, "承知いたしました。", escalated=True, blocked=False)
+    state["slots"]["name"] = "田中"
+    _ensure_name_ask(state, "田中様、承知いたしました。", escalated=True, blocked=False)
+    assert state["missing_name_turns"] == 0
+
+
+def test_skips_blocked_turns():
+    state = fresh_state()
+    state["missing_name_turns"] = 5
+    reply = _ensure_name_ask(state, "その内容にはお答えできません。", escalated=True, blocked=True)
+    assert reply == "その内容にはお答えできません。"
+
+
+def test_skips_non_escalated_turns():
+    state = fresh_state()
+    state["missing_name_turns"] = 5
+    reply = _ensure_name_ask(state, "はい、承知いたしました。", escalated=False, blocked=False)
+    assert reply == "はい、承知いたしました。"

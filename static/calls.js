@@ -32,7 +32,7 @@ async function loadList(selectId) {
           ${c.outcome ? `<span class="ci-outcome oc-${esc(c.outcome)}">${esc(OUTCOME[c.outcome] || c.outcome)}</span>` : ""}
         </div>
         <div class="ci-sum">${c.summary ? esc(c.summary.slice(0, 60)) : (c.caller_name ? esc(c.caller_name) + "様" : "（引き継ぎカードなし）")}</div>
-        <div class="ci-meta dim">${jtime(c.started_at)} · ${c.turn_count || 0}ターン · ¥${(c.jpy || 0).toFixed(2)}</div>
+        <div class="ci-meta dim">${jtime(c.started_at)} · ${c.turn_count || 0}ターン${c.category ? " · " + esc(c.category) : ""} · ¥${(c.jpy || 0).toFixed(2)}</div>
       </button>`).join("") : `<div class="dim">通話履歴がありません</div>`;
 
     for (const el of document.querySelectorAll(".call-item")) {
@@ -104,9 +104,10 @@ function render(d) {
         <div><div class="oc-label">お名前</div><div class="oc-value">${esc(b.caller_name || "—")}</div></div>
         <div><div class="oc-label">折り返し番号</div><div class="oc-value">${esc(b.callback_phone || "—")}</div></div>
         <div><div class="oc-label">緊急度</div><div class="oc-value"><span class="oc-urgency ${uClass}">${uLabel}</span></div></div>
+        ${c.category ? `<div><div class="oc-label">分類</div><div class="oc-value">${esc(c.category)}</div></div>` : ""}
       </div>
-      <div class="oc-row"><div class="oc-label">折り返し時の提案</div>
-        <div class="oc-value">${esc(b.suggested_reply || "—")}</div></div>
+      <div class="oc-row"><div class="oc-label">備考</div>
+        <div class="oc-value">${esc(b.notes || "—")}</div></div>
     </div>` : `<div class="dim" style="margin-bottom:14px">引き継ぎカードはありません（通話が終了されていません）。</div>`;
 
   $("detailBody").innerHTML = `

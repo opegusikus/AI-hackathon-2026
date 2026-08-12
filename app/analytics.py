@@ -47,7 +47,7 @@ def call_list(limit: int = 50, include_empty: bool = False) -> list[dict]:
         rows = con.execute(
             f"""
             SELECT c.id, c.started_at, c.ended_at, c.outcome, c.turn_count,
-                   c.total_cost_usd, c.duration_ms, c.channel,
+                   c.total_cost_usd, c.duration_ms, c.channel, c.category,
                    b.summary, b.caller_name, b.callback_phone, b.urgency
               FROM calls c
               LEFT JOIN briefings b ON b.call_id = c.id
@@ -102,7 +102,7 @@ def call_detail(call_id: str) -> dict:
 _BOARD_COLUMNS = ("new", "processing", "archived")
 
 _BOARD_ROW_SQL = """
-SELECT c.id, c.started_at, c.ended_at, c.outcome, c.turn_count, c.review_status,
+SELECT c.id, c.started_at, c.ended_at, c.outcome, c.turn_count, c.review_status, c.category,
        b.summary, b.caller_name, b.callback_phone, b.urgency
   FROM calls c
   LEFT JOIN briefings b ON b.call_id = c.id

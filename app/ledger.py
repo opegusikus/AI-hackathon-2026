@@ -36,6 +36,11 @@ def init_db(path) -> None:
         cols = {r["name"] for r in con.execute("PRAGMA table_info(calls)")}
         if "review_status" not in cols:
             con.execute("ALTER TABLE calls ADD COLUMN review_status TEXT NOT NULL DEFAULT 'new'")
+        if "category" not in cols:
+            con.execute("ALTER TABLE calls ADD COLUMN category TEXT")
+        brief_cols = {r["name"] for r in con.execute("PRAGMA table_info(briefings)")}
+        if "notes" not in brief_cols:
+            con.execute("ALTER TABLE briefings ADD COLUMN notes TEXT")
 
 
 def _connect() -> sqlite3.Connection:
@@ -143,7 +148,7 @@ def start_call(channel: str = "browser", call_id: str | None = None) -> str:
     return call_id
 
 
-def end_call(call_id: str, outcome: str | None = None, intent: str | None = None) -> None:
+def end_call(call_id: str, outcome: str | None = None, category: str | None = None) -> None:
     ended_at = _utcnow()
     with _connect() as con:
         row = con.execute(
@@ -163,11 +168,11 @@ def end_call(call_id: str, outcome: str | None = None, intent: str | None = None
             UPDATE calls
                SET ended_at    = ?,
                    outcome     = COALESCE(?, outcome),
-                   intent      = COALESCE(?, intent),
+                   category    = COALESCE(?, category),
                    duration_ms = ?
              WHERE id = ?
             """,
-            (ended_at, outcome, intent, duration_ms, call_id),
+            (ended_at, outcome, category, duration_ms, call_id),
         )
     recompute_call_totals(call_id)
 
@@ -240,22 +245,22 @@ def get_turns(call_id: str) -> list:
 
 
 def save_briefing(call_id: str, *, summary=None, caller_name=None,
-                  callback_phone=None, urgency=None, suggested_reply=None) -> None:
+                  callback_phone=None, urgency=None, notes=None) -> None:
     """Upsert the operator handoff brief. key_facts is not persisted (no column
     in the authoritative schema) — it is returned live to the demo card only."""
     with _connect() as con:
         con.execute(
             """
             INSERT INTO briefings (call_id, summary, caller_name, callback_phone,
-                                   urgency, suggested_reply, created_at)
+                                   urgency, notes, created_at)
             VALUES (?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(call_id) DO UPDATE SET
                 summary=excluded.summary, caller_name=excluded.caller_name,
                 callback_phone=excluded.callback_phone, urgency=excluded.urgency,
-                suggested_reply=excluded.suggested_reply, created_at=excluded.created_at
+                notes=excluded.notes, created_at=excluded.created_at
             """,
             (call_id, summary, caller_name, callback_phone, urgency,
-             suggested_reply, _utcnow()),
+             notes, _utcnow()),
         )
 
 

@@ -38,6 +38,17 @@ function timeLabel(iso) {
     : d.toLocaleString("ja-JP", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" });
 }
 
+function durationLabel(startedAt, endedAt) {
+  if (!startedAt || !endedAt) return "—";
+  const start = new Date(startedAt), end = new Date(endedAt);
+  if (isNaN(start) || isNaN(end)) return "—";
+  const secs = Math.max(0, Math.round((end - start) / 1000));
+  const startStr = start.toLocaleTimeString("ja-JP", { hour: "2-digit", minute: "2-digit" });
+  const endStr = end.toLocaleTimeString("ja-JP", { hour: "2-digit", minute: "2-digit" });
+  const dur = secs < 60 ? `${secs}秒` : `${Math.round(secs / 60)}分`;
+  return `${startStr}–${endStr} (${dur})`;
+}
+
 function showError(msg) {
   const b = $("banner");
   b.textContent = msg;
@@ -62,6 +73,7 @@ function ticketCard(t) {
   const u = (t.urgency || "").toLowerCase();
   const uBadge = u ? `<span class="badge badge-${u || "none"}">${URGENCY_LABEL[u] || u}</span>` : "";
   const oBadge = t.outcome ? `<span class="badge badge-${esc(t.outcome)}">${OUTCOME_LABEL[t.outcome] || t.outcome}</span>` : "";
+  const cBadge = t.category ? `<span class="badge badge-category">${esc(t.category)}</span>` : "";
   const name = t.caller_name ? esc(t.caller_name) + " 様" : "不明な発信者";
   const summary = t.summary ? esc(t.summary) : "（要約なし）";
   return `
@@ -71,7 +83,7 @@ function ticketCard(t) {
         <span class="ticket-time">${timeLabel(t.ended_at)}</span>
       </div>
       <div class="ticket-sum">${summary}</div>
-      <div class="ticket-tags">${uBadge}${oBadge}</div>
+      <div class="ticket-tags">${cBadge}${uBadge}${oBadge}</div>
     </div>`;
 }
 
@@ -172,16 +184,15 @@ async function selectTicket(id) {
   }
 }
 
+// Shortest -> most detailed: quick-glance facts, then the summary paragraph,
+// then notes/caveats, then the full transcript folded away at the bottom.
 function renderWorkzone(d) {
   const c = d.call || {};
   const b = d.briefing || {};
   const u = (b.urgency || "").toLowerCase();
   const uBadge = u ? `<span class="badge badge-${u}">${URGENCY_LABEL[u] || u}</span>` : "";
   const oBadge = c.outcome ? `<span class="badge badge-${esc(c.outcome)}">${OUTCOME_LABEL[c.outcome] || c.outcome}</span>` : "";
-
-  const facts = (b.key_facts && b.key_facts.length)
-    ? `<ul class="wz-facts">${b.key_facts.map((f) => `<li>${esc(f)}</li>`).join("")}</ul>`
-    : `<div class="wz-value">—</div>`;
+  const cBadge = c.category ? `<span class="badge badge-category">${esc(c.category)}</span>` : "";
 
   const transcript = (d.turns || []).map((t) => {
     const caller = t.caller_text ? `<div class="wz-bubble caller">${esc(t.caller_text)}</div>` : "";
@@ -191,7 +202,19 @@ function renderWorkzone(d) {
 
   $("op-workzone").innerHTML = `
     <h2 class="wz-title">${b.caller_name ? esc(b.caller_name) + " 様" : "不明な発信者"}</h2>
-    <p class="wz-sub">${timeLabel(c.ended_at)} ${uBadge} ${oBadge}</p>
+
+    <div class="wz-quickrow">
+      <div class="wz-quick"><div class="wz-label">時間</div>
+        <div class="wz-value wz-duration">${durationLabel(c.started_at, c.ended_at)}</div></div>
+      ${c.category ? `<div class="wz-quick"><div class="wz-label">分類</div>
+        <div class="wz-value">${cBadge}</div></div>` : ""}
+      <div class="wz-quick"><div class="wz-label">緊急度</div>
+        <div class="wz-value">${uBadge || "—"}</div></div>
+      <div class="wz-quick"><div class="wz-label">結果</div>
+        <div class="wz-value">${oBadge || "—"}</div></div>
+      <div class="wz-quick"><div class="wz-label">折り返し先</div>
+        <div class="wz-value">${b.callback_phone ? esc(b.callback_phone) : "—"}</div></div>
+    </div>
 
     <div class="wz-section">
       <div class="wz-label">要約</div>
@@ -199,23 +222,15 @@ function renderWorkzone(d) {
     </div>
 
     <div class="wz-section">
-      <div class="wz-label">折り返し先</div>
-      <div class="wz-value">${b.callback_phone ? esc(b.callback_phone) : "—"}</div>
+      <div class="wz-label">備考</div>
+      <div class="wz-value">${b.notes ? esc(b.notes) : "—"}</div>
     </div>
 
     <div class="wz-section">
-      <div class="wz-label">重要事項</div>
-      ${facts}
-    </div>
-
-    <div class="wz-section">
-      <div class="wz-label">折り返し時の提案</div>
-      <div class="wz-value">${b.suggested_reply ? esc(b.suggested_reply) : "—"}</div>
-    </div>
-
-    <div class="wz-section">
-      <div class="wz-label">会話記録</div>
-      <div class="wz-transcript">${transcript || '<div class="wz-value">記録なし</div>'}</div>
+      <details class="wz-transcript-toggle">
+        <summary class="wz-label">会話記録</summary>
+        <div class="wz-transcript">${transcript || '<div class="wz-value">記録なし</div>'}</div>
+      </details>
     </div>`;
 }
 

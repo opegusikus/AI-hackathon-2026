@@ -7,7 +7,8 @@ CREATE TABLE IF NOT EXISTS calls (
     ended_at        TEXT,
     channel         TEXT NOT NULL,           -- 'browser' | 'twilio'
     outcome         TEXT,                    -- 'resolved' | 'escalated' | 'abandoned'
-    intent          TEXT,                    -- final classified intent
+    intent          TEXT,                    -- unused legacy column, superseded by `category`
+    category        TEXT,                    -- 苦情|予約変更|新規予約・見積もり|キャンセル|問い合わせ|その他
     turn_count      INTEGER DEFAULT 0,
     total_cost_usd  REAL DEFAULT 0.0,
     duration_ms     INTEGER,
@@ -64,7 +65,7 @@ CREATE TABLE IF NOT EXISTS briefings (
     caller_name    TEXT,                      -- masked
     callback_phone TEXT,                      -- masked
     urgency        TEXT,                      -- high|normal|low|none (none = no caller data)
-    suggested_reply TEXT,
+    notes          TEXT,                      -- caveats/contradictions/ambiguities, not a scripted reply
     created_at     TEXT NOT NULL
 );
 

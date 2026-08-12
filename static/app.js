@@ -32,6 +32,7 @@ const PRE_ROLL_MS = 400;        // audio kept before onset (avoid clipping)
 const MIN_UTTERANCE_MS = 350;   // ignore shorter blips
 const NO_INPUT_MS = 10000;      // silence before a re-prompt
 const MAX_REPROMPTS = 2;        // re-prompts before ending the call
+const INTERJECT_MAX_MS = 8000;  // cap on speech captured while the agent "thinks"
 
 const FILLER_AUDIO = new Audio("/filler.wav");
 FILLER_AUDIO.preload = "auto";
@@ -63,6 +64,10 @@ const state = {
   voicedMs: 0, silenceMs: 0,
   preroll: [], prerollSamples: 0,
   noInputTimer: null, repromptCount: 0,
+  // speech captured while busy (server round-trip, before the reply plays) —
+  // otherwise silently dropped by the vadFrame() early-return below.
+  interject: [], interjectMs: 0, interjectArmed: false,
+  interjectVoicedMs: 0, interjectPending: [],
 };
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -166,7 +171,15 @@ function onFrame({ rms, frame }) {
 // ---- voice-activity detection (hands-free) ------------------------------
 
 function vadFrame(rms, frame) {
-  if (!state.callActive || state.ended || state.busy || state.agentPlaying) return;
+  if (!state.callActive || state.ended) return;
+  // Real audio (reply / re-prompt) may be coming out of the speakers here —
+  // stay muted to avoid the mic picking up the agent's own voice.
+  if (state.agentPlaying) return;
+  // Server round-trip (filler clip + ASR/intent/guard/retrieve/reply/TTS):
+  // nothing but a short filler plays here, so it's safe to keep listening —
+  // otherwise anything the caller adds/corrects in this window is lost
+  // before it's ever sent anywhere.
+  if (state.busy) { interjectFrame(rms, frame); return; }
   pushPreroll(frame);
 
   if (state.calibrating) {
@@ -208,7 +221,39 @@ function clearPreroll() {
   state.prerollSamples = 0;
 }
 
+// Speech during the busy (thinking) window: require the same sustained
+// voiced-energy onset as normal listening (avoids a false trigger off the
+// filler clip's own echo or line noise) before frames start accumulating.
+function interjectFrame(rms, frame) {
+  if (state.interjectArmed) {
+    if (state.interjectMs < INTERJECT_MAX_MS) {
+      state.interject.push(frame);
+      state.interjectMs += FRAME_MS;
+    }
+    return;
+  }
+  if (rms > state.speechThr) {
+    state.interjectPending.push(frame);
+    state.interjectVoicedMs += FRAME_MS;
+    if (state.interjectVoicedMs >= SPEECH_START_MS) {
+      state.interjectArmed = true;
+      state.interject = state.interjectPending;
+      state.interjectMs = state.interjectVoicedMs;
+      state.interjectPending = [];
+    }
+  } else {
+    state.interjectVoicedMs = 0;
+    state.interjectPending = [];
+  }
+}
+
+function clearInterject() {
+  state.interject = []; state.interjectMs = 0; state.interjectArmed = false;
+  state.interjectVoicedMs = 0; state.interjectPending = [];
+}
+
 function beginCalibration() {
+  clearInterject();
   state.calibrating = true; state.calibSum = 0; state.calibN = 0;
   setStatus("live", "マイク調整中…");
   els.talk.textContent = "マイク調整中…";
@@ -225,6 +270,21 @@ function finishCalibration() {
 
 function startListening() {
   if (!state.callActive || state.ended) return;
+  if (state.interjectMs >= MIN_UTTERANCE_MS) {
+    // The caller was already talking while the agent was thinking/replying —
+    // treat it as the start of this utterance instead of dropping it.
+    state.vadState = "speaking";
+    state.utterance = state.interject.slice();
+    state.voicedMs = 0; state.silenceMs = 0;
+    clearInterject();
+    clearPreroll();
+    els.talk.classList.remove("thinking");
+    els.talk.classList.add("recording");
+    hfLabel("録音中…");
+    cancelNoInputTimer();
+    return;
+  }
+  clearInterject();
   state.vadState = "listening";
   state.voicedMs = 0; state.silenceMs = 0;
   clearPreroll();               // never carry the previous utterance's tail over
@@ -304,6 +364,7 @@ async function finishUtterance(trimTrailingMs = 0) {
     if (isHF()) startListening();     // too short — keep listening
     return;
   }
+  clearInterject();   // fresh start for this turn's busy/thinking window
   setBusy(true);
   playFiller();
   try {
@@ -484,8 +545,6 @@ function renderOperatorCard(b) {
   const u = (b.urgency || "").toLowerCase();
   const uClass = { high: "u-high", normal: "u-normal", low: "u-low", none: "u-none" }[u] || "u-none";
   const uLabel = { high: "高", normal: "中", low: "低", none: "データなし" }[u] || "—";
-  const facts = (b.key_facts && b.key_facts.length)
-    ? `<ul class="oc-facts">${b.key_facts.map((f) => `<li>${escapeHtml(f)}</li>`).join("")}</ul>` : "—";
   const isStub = b.status === "stub";
   els.operatorCard.innerHTML = `
     <h2>オペレーター引き継ぎカード</h2>
@@ -495,10 +554,10 @@ function renderOperatorCard(b) {
       <div><div class="oc-label">お名前</div><div class="oc-value">${b.caller_name || "—"}</div></div>
       <div><div class="oc-label">折り返し番号</div><div class="oc-value">${b.callback_phone || "—"}</div></div>
       <div><div class="oc-label">緊急度</div><div class="oc-value"><span class="oc-urgency ${uClass}">${uLabel}</span></div></div>
+      ${b.category ? `<div><div class="oc-label">分類</div><div class="oc-value">${escapeHtml(b.category)}</div></div>` : ""}
     </div>
-    <div class="oc-row"><div class="oc-label">重要事項</div><div class="oc-value">${facts}</div></div>
-    <div class="oc-row"><div class="oc-label">折り返し時の提案</div>
-      <div class="oc-value">${b.suggested_reply ? escapeHtml(b.suggested_reply) : "—"}</div></div>
+    <div class="oc-row"><div class="oc-label">備考</div>
+      <div class="oc-value">${b.notes ? escapeHtml(b.notes) : "—"}</div></div>
     ${isStub ? `<div class="oc-note">※ このカードはスタブです。</div>` : ""}`;
   els.rightPanels.classList.add("hidden");
   els.operatorCard.classList.remove("hidden");
@@ -539,6 +598,7 @@ function toggleMode() {
   }
   // switching mid-call
   cancelNoInputTimer();
+  clearInterject();
   state.collecting = false;
   els.talk.classList.remove("recording");
   if (isHF()) startListening();

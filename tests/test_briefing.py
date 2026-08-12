@@ -7,6 +7,7 @@ network, no LLM, no DB.
 from app.briefing import (
     _has_urgent_keywords,
     _no_data_brief,
+    _validate_category,
     _validate_urgency,
 )
 
@@ -39,3 +40,16 @@ def test_no_data_brief_is_distinct_from_low():
     assert brief["urgency"] == "none"
     assert brief["status"] == "no_data"
     assert brief["summary"]
+    assert brief["category"] is None
+
+
+def test_validate_category_passes_through_valid_values():
+    assert _validate_category("苦情") == "苦情"
+    assert _validate_category("予約変更") == "予約変更"
+    assert _validate_category("キャンセル") == "キャンセル"
+
+
+def test_validate_category_defaults_invalid_to_other():
+    assert _validate_category("何かのカテゴリ") == "その他"
+    assert _validate_category(None) == "その他"
+    assert _validate_category("") == "その他"

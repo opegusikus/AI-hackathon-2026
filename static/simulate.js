@@ -82,9 +82,10 @@ function render(d) {
         <div><div class="oc-label">お名前</div><div class="oc-value">${esc(b.caller_name || "—")}</div></div>
         <div><div class="oc-label">折り返し番号</div><div class="oc-value">${esc(b.callback_phone || "—")}</div></div>
         <div><div class="oc-label">緊急度</div><div class="oc-value"><span class="oc-urgency ${uClass}">${uLabel}</span></div></div>
+        ${b.category ? `<div><div class="oc-label">分類</div><div class="oc-value">${esc(b.category)}</div></div>` : ""}
       </div>
-      <div class="oc-row"><div class="oc-label">折り返し時の提案</div>
-        <div class="oc-value">${esc(b.suggested_reply || "—")}</div></div>
+      <div class="oc-row"><div class="oc-label">備考</div>
+        <div class="oc-value">${esc(b.notes || "—")}</div></div>
     </div>`;
 
   $("resultBody").innerHTML = `

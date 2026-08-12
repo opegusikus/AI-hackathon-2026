@@ -208,7 +208,10 @@ def _escalation_note(state: dict, intent: str) -> str:
         "\nこの件はその場では対応できないため、担当者が折り返しご連絡します。"
         "まだ取得できていない情報は次のとおりです: " + "、".join(need) + "。\n"
         "重要: お客様が実際にその情報をお話しになるまで、取得済みとして扱わないでください。"
-        "直前の発話に含まれていなかった項目は、お礼を述べずにもう一度お尋ねください。"
+        "直前の発話に含まれていなかった項目は、お礼を述べずにもう一度お尋ねください。\n"
+        "最優先事項: お客様が別の質問をしていても、まずその質問に一言だけ短く触れてから、"
+        "必ず上記の不足項目を尋ねてください。質問への回答を優先して不足項目を尋ね忘れることは"
+        "絶対に避けてください。"
     )
     if first_time:
         return base + (
@@ -221,6 +224,30 @@ def _escalation_note(state: dict, intent: str) -> str:
     return base + (
         "\n取得済みの項目は再度尋ねず、不足している項目だけを1文で簡潔にお尋ねください。"
     )
+
+
+# Deterministic safety net on top of _escalation_note(): observed on a real
+# call that the reply LLM kept answering the caller's tangential questions
+# and silently dropped the "ask for name" instruction turn after turn (the
+# 60-char reply cap makes "answer this" and "also ask two new things" compete,
+# and the model doesn't reliably prioritize the meta-instruction). After a
+# couple of escalated turns with the name still missing, append a fixed,
+# code-authored question — not LLM text — so it gets asked regardless of what
+# the model chose to do this turn.
+NAME_FALLBACK_QUESTION = "念のため、お名前もお伺いしてもよろしいでしょうか。"
+NAME_FALLBACK_AFTER_TURNS = 2
+
+
+def _ensure_name_ask(state: dict, reply_text: str, escalated: bool, blocked: bool) -> str:
+    if blocked or not escalated or state["slots"].get("name"):
+        state["missing_name_turns"] = 0
+        return reply_text
+    state["missing_name_turns"] = state.get("missing_name_turns", 0) + 1
+    if state["missing_name_turns"] < NAME_FALLBACK_AFTER_TURNS:
+        return reply_text
+    if "名前" in reply_text:   # the model already asked this turn
+        return reply_text
+    return reply_text.rstrip("。") + "。" + NAME_FALLBACK_QUESTION
 
 
 def _direct_reply_trace() -> dict:
@@ -458,6 +485,7 @@ async def process_turn(call_id: str, audio_bytes: bytes, audio_format: str = "wa
                 call_id, turn_index, state, intent,
                 [] if escalated else faq_context, escalated, traces,
             )
+    reply_text = _ensure_name_ask(state, reply_text, escalated, blocked)
     state["turns"].append({"role": "agent", "text": reply_text})
 
     # 5) tts
