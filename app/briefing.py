@@ -33,6 +33,9 @@ _SYSTEM = (
     "オペレーターは折り返し電話のかけ方は分かっているので、話し方の提案は不要です。"
     "代わりに、通話中に生じた矛盾点・訂正（例:電話番号を言い直した）・"
     "曖昧なまま確認できなかった点など、記録を読むだけでは見落としやすいことに絞って書いてください。"
+    "お客様が明確にAIとの対応を打ち切ろうとした（名前や電話番号の提供を拒否した、"
+    "通話を終わらせようとした等）場合は、その旨を必ず一言含めてください"
+    "（例:「お客様は情報提供を辞退し、通話終了を希望されました」）。"
     "特に無ければ null にしてください。\n"
     "次のキーを持つ厳密なJSONのみを出力してください（前後の説明やマークダウンは禁止）:\n"
     '{"summary": "2〜3文の日本語の要約", '
@@ -196,7 +199,7 @@ def generate(call_id: str) -> dict:
     flagged = verdict["verdict"] == "BLOCK"
 
     resp, _trace = call_llm(
-        "briefing", BRIEFING_MODEL,
+        "briefing", BRIEFING_MODEL, call_id=call_id,
         messages=[
             {"role": "system", "content": _SYSTEM},
             {"role": "user", "content": (

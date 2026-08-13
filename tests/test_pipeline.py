@@ -8,9 +8,11 @@ re-asking for slots already collected.
 """
 
 from app.pipeline import (
+    END_CALL_MESSAGE,
     NAME_FALLBACK_QUESTION,
     _ensure_name_ask,
     _escalation_note,
+    _extract_json,
     init_state,
     peek_state,
 )
@@ -152,3 +154,43 @@ def test_peek_state_returns_the_real_state_once_initialized():
     state = peek_state("known-call-id")
     assert state is not None
     assert state["call_id"] == "known-call-id"
+
+
+# --- wants_to_end: caller explicitly asks to stop dealing with the AI ------
+# process_turn() itself isn't unit-testable without mocking a real LLM call,
+# so these cover the two pieces that are pure: the JSON field _classify()
+# parses out of the model response, and the fixed goodbye message it triggers
+# (which must never re-ask for anything the caller just declined to give).
+
+def test_extract_json_parses_wants_to_end_true():
+    data = _extract_json('{"intent": "other", "wants_to_end": true, "confidence": 0.9}')
+    assert data["wants_to_end"] is True
+
+
+def test_extract_json_parses_wants_to_end_false():
+    data = _extract_json('{"intent": "other", "wants_to_end": false, "confidence": 0.9}')
+    assert data["wants_to_end"] is False
+
+
+def test_extract_json_tolerates_markdown_fence_around_wants_to_end():
+    data = _extract_json('```json\n{"intent": "other", "wants_to_end": true}\n```')
+    assert data["wants_to_end"] is True
+
+
+def test_extract_json_defaults_missing_wants_to_end_via_get():
+    # _classify() reads this with .get("wants_to_end", False) — confirm a
+    # response that omits the key entirely still parses cleanly.
+    data = _extract_json('{"intent": "other", "confidence": 0.5}')
+    assert data.get("wants_to_end", False) is False
+
+
+def test_end_call_message_does_not_ask_for_name_or_phone():
+    # The whole point of END_CALL_MESSAGE is to close out gracefully without
+    # re-requesting info the caller just declined to give — if this ever
+    # regresses to include a question, _ensure_name_ask's bypass is pointless.
+    assert "名前" not in END_CALL_MESSAGE
+    assert "電話番号" not in END_CALL_MESSAGE
+
+
+def test_end_call_message_is_not_a_question():
+    assert "?" not in END_CALL_MESSAGE and "？" not in END_CALL_MESSAGE

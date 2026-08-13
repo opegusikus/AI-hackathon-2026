@@ -479,13 +479,14 @@ async function renderTurn(d) {
   await appendTrace(d.trace);          // staggered so the pipeline is legible
   updateCost(d.call_cost_usd, true);
 
-  if (d.ended) {   // budget cap reached -> call closes politely
-    state.ended = true;
-    cancelNoInputTimer();
-    setStatus("ended", "通話終了");
-    els.talk.disabled = true;
-    els.end.disabled = true;
-    els.reset.classList.remove("hidden");
+  if (d.ended) {
+    // Budget cap / outside business hours / caller explicitly asked to end
+    // the call. Previously this just froze the UI without ever calling
+    // /api/call/{id}/end — the briefing/outcome never got generated and the
+    // call silently never showed up in the operator board or /calls.html.
+    // endCall() does the full, correct close-out (briefing, outcome,
+    // closing announcement queue), same as the manual 終了 button.
+    await endCall();
   }
 }
 

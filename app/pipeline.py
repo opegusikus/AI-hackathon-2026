@@ -77,9 +77,14 @@ INTENT_INSTRUCTION = (
     "faq_boxes(ダンボールの数量・支給), faq_pricing(料金・追加料金), "
     "other(それ以外・不明・日本語以外)。\n"
     "slots: 発話に含まれる お名前・電話番号・希望日時 を抽出(なければ null)。\n"
+    "wants_to_end: お客様が明確に通話を終わらせよう・AIとの対応を打ち切ろうとしている場合のみ true"
+    "(例:「もう結構です」「AIとは話したくありません、切ります」「オペレーターは要りません、失礼します」)。"
+    "単に一つの質問(名前など)に答えたくない、というだけでは true にしないでください。"
+    "曖昧な場合や判断に迷う場合は false にしてください。\n"
     "confidence: 分類の自信度 0.0〜1.0(不明瞭なら低く)。\n"
     "厳密なJSONのみを返してください(マークダウン禁止):\n"
-    '{"intent": "上記のいずれか", "slots": {"name": null, "phone": null, "date": null}, "confidence": 0.0}'
+    '{"intent": "上記のいずれか", "slots": {"name": null, "phone": null, "date": null}, '
+    '"wants_to_end": false, "confidence": 0.0}'
 )
 
 # Spoken when the ASR clearly failed (e.g. emitted audio timestamps instead of
@@ -87,6 +92,16 @@ INTENT_INSTRUCTION = (
 ASR_RETRY_MESSAGE = (
     "申し訳ございません。お電話が少し遠いようで、うまく聞き取れませんでした。"
     "恐れ入りますが、もう一度お願いできますでしょうか。"
+)
+
+# Spoken when the caller explicitly asks to end the call / stop dealing with
+# the AI (classify()'s wants_to_end). Fixed, NOT LLM-generated — same
+# reasoning as CLOSED_MESSAGE/BUDGET_CLOSING: a scripted closing line can't
+# accidentally re-ask for the info the caller just declined to give, or slip
+# in a promise. Whatever contact info was already given stays as-is; nothing
+# new is requested here.
+END_CALL_MESSAGE = (
+    "承知いたしました。本日はお電話いただきありがとうございました。失礼いたします。"
 )
 
 # Safety-critical rules — NOT settings-editable. These exist because of real
@@ -401,11 +416,12 @@ async def _classify(call_id, turn_index, transcript, traces) -> dict:
             return {
                 "intent": intent,
                 "slots": data.get("slots") or {},
+                "wants_to_end": bool(data.get("wants_to_end", False)),
                 "confidence": float(data.get("confidence", 0.0) or 0.0),
             }
         except (ValueError, json.JSONDecodeError):
             instruction = INTENT_INSTRUCTION + "\n有効なJSONオブジェクトのみを返してください。"
-    return {"intent": "other", "slots": {}, "confidence": 0.0}
+    return {"intent": "other", "slots": {}, "wants_to_end": False, "confidence": 0.0}
 
 
 async def _reply(call_id, turn_index, state, intent, faq_context, escalated, traces):
@@ -593,10 +609,24 @@ async def process_turn(call_id: str, audio_bytes: bytes, audio_format: str = "wa
             if k in state["slots"] and v:
                 state["slots"][k] = v
 
+        # A guard BLOCK takes priority over an end-call request — that's a
+        # more serious signal and gets the standard refusal, not a polite
+        # goodbye.
+        wants_to_end = bool(asr.get("wants_to_end")) and not blocked
+
         if blocked:
             # Skip retrieve + reply entirely — the blocked path is cheaper than the
             # normal path (ties #7 to #6) and gives no injection surface.
             reply_text = guard.BLOCK_REFUSAL
+            escalated = True
+        elif wants_to_end:
+            # Caller explicitly asked to stop — acknowledge and end, don't
+            # re-ask for anything still missing. Whatever was already
+            # captured (e.g. a phone number given before they declined to
+            # continue) is still enough to keep the ticket actionable — see
+            # briefing.py's archive rule (phone alone is enough).
+            intent = "end_requested"
+            reply_text = END_CALL_MESSAGE
             escalated = True
         else:
             # 3) retrieve (real RAG)
@@ -619,7 +649,10 @@ async def process_turn(call_id: str, audio_bytes: bytes, audio_format: str = "wa
                     call_id, turn_index, state, intent,
                     [] if escalated else faq_context, escalated, traces,
                 )
-        reply_text = _ensure_name_ask(state, reply_text, escalated, blocked)
+        if not wants_to_end:
+            # Would otherwise defeat the whole point — appending a "please
+            # also give your name" onto the fixed goodbye message.
+            reply_text = _ensure_name_ask(state, reply_text, escalated, blocked)
         state["turns"].append({"role": "agent", "text": reply_text})
 
         # 5) tts
@@ -640,7 +673,8 @@ async def process_turn(call_id: str, audio_bytes: bytes, audio_format: str = "wa
         state["consecutive_failures"] = 0  # this turn made it through cleanly
 
         return _turn_response(call_id, turn_index, transcript, intent, reply_text,
-                              reply_audio_b64, escalated, traces, blocked=blocked)
+                              reply_audio_b64, escalated, traces, blocked=blocked,
+                              ended=wants_to_end)
 
     except Exception as e:
         # Any stage above can still raise once BOTH the primary and fallback
