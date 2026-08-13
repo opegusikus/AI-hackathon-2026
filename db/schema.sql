@@ -66,6 +66,7 @@ CREATE TABLE IF NOT EXISTS briefings (
     callback_phone TEXT,                      -- masked
     urgency        TEXT,                      -- high|normal|low|none (none = no caller data)
     notes          TEXT,                      -- caveats/contradictions/ambiguities, not a scripted reply
+    flagged        INTEGER NOT NULL DEFAULT 0, -- guard.screen() BLOCK on the full transcript (briefing.py)
     created_at     TEXT NOT NULL
 );
 
@@ -120,4 +121,19 @@ CREATE TABLE IF NOT EXISTS holiday_overrides (
     date      TEXT PRIMARY KEY,            -- "2026-08-15"
     label     TEXT,
     is_closed INTEGER NOT NULL DEFAULT 1
+);
+
+-- Fixed, pre-recorded announcements played automatically at the edges of a
+-- call — before the AI starts listening, and at call end/handoff. The
+-- ongoing conversation in between stays fully dynamic/LLM-driven; this is
+-- deliberately NOT a scripting system for the conversation itself, just for
+-- mandatory/branding announcements a company wants said verbatim (e.g. "this
+-- call may be recorded"). Every call plays the full queue for its slot, in
+-- sort_order, every time — no per-phrase conditions in this pass.
+CREATE TABLE IF NOT EXISTS announcement_phrases (
+    id                 TEXT PRIMARY KEY,
+    slot               TEXT NOT NULL,       -- 'pre_listen' | 'closing'
+    text               TEXT NOT NULL,
+    sort_order         INTEGER NOT NULL DEFAULT 0,
+    audio_generated_at TEXT                 -- NULL = never generated, or stale (text edited since)
 );

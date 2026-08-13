@@ -55,6 +55,7 @@ async function loadAll() {
     renderContacts();
 
     await loadFaq();
+    await loadAnnouncements();
   } catch (e) {
     showError("設定を取得できませんでした: " + e.message);
   }
@@ -262,6 +263,135 @@ function addFaqRow() {
   renderFaq();
 }
 
+// ---- announcement phrases (pre-listen / closing) ---------------------------
+
+let announcementPhrases = { pre_listen: [], closing: [] };
+
+async function loadAnnouncements() {
+  const r = await fetch("/api/settings/announcements");
+  const d = await r.json();
+  const all = d.phrases || [];
+  announcementPhrases = {
+    pre_listen: all.filter((p) => p.slot === "pre_listen").sort((a, b) => a.sort_order - b.sort_order),
+    closing: all.filter((p) => p.slot === "closing").sort((a, b) => a.sort_order - b.sort_order),
+  };
+  renderAnnouncements("pre_listen");
+  renderAnnouncements("closing");
+}
+
+function renderAnnouncements(slot) {
+  const listId = slot === "pre_listen" ? "preListenList" : "closingList";
+  const phrases = announcementPhrases[slot];
+  $(listId).innerHTML = phrases.map((p, i) => {
+    const ready = !!p.audio_generated_at;
+    return `
+    <div class="phrase-item" data-id="${esc(p.id)}" data-slot="${slot}">
+      <div class="phrase-row">
+        <textarea class="phrase-text" rows="2">${esc(p.text)}</textarea>
+        <div class="phrase-controls">
+          <button class="icon-btn phrase-up" title="上へ" ${i === 0 ? "disabled" : ""}>▲</button>
+          <button class="icon-btn phrase-down" title="下へ" ${i === phrases.length - 1 ? "disabled" : ""}>▼</button>
+        </div>
+      </div>
+      <div class="phrase-actions">
+        <span class="phrase-badge ${ready ? "ready" : "stale"}">${ready ? "生成済み" : "未生成"}</span>
+        <button class="secondary phrase-save">保存</button>
+        <button class="secondary phrase-generate">🔊 音声を生成</button>
+        <button class="secondary danger phrase-delete">削除</button>
+        ${ready ? `<audio controls src="/announcements/${esc(p.id)}.wav?t=${Date.now()}"></audio>` : ""}
+      </div>
+    </div>`;
+  }).join("") || '<p class="hint">登録されているアナウンスはありません。</p>';
+
+  for (const item of $(listId).querySelectorAll(".phrase-item")) {
+    const id = item.dataset.id;
+    item.querySelector(".phrase-save").addEventListener("click", () => savePhrase(slot, id, item));
+    item.querySelector(".phrase-generate").addEventListener("click", () => generatePhraseAudio(slot, id, item));
+    item.querySelector(".phrase-delete").addEventListener("click", () => deletePhrase(slot, id));
+    item.querySelector(".phrase-up").addEventListener("click", () => movePhrase(slot, id, -1));
+    item.querySelector(".phrase-down").addEventListener("click", () => movePhrase(slot, id, 1));
+  }
+}
+
+async function addPhrase(slot) {
+  const inputId = slot === "pre_listen" ? "newPreListenText" : "newClosingText";
+  const text = $(inputId).value.trim();
+  if (!text) { showError("アナウンス文を入力してください。"); return; }
+  try {
+    const r = await fetch("/api/settings/announcements", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ slot, text }),
+    });
+    if (!r.ok) throw new Error("HTTP " + r.status);
+    $(inputId).value = "";
+    clearError();
+    await loadAnnouncements();
+  } catch (e) {
+    showError("アナウンスの追加に失敗しました: " + e.message);
+  }
+}
+
+async function savePhrase(slot, id, item) {
+  const text = item.querySelector(".phrase-text").value.trim();
+  if (!text) { showError("アナウンス文を入力してください。"); return; }
+  try {
+    const r = await fetch(`/api/settings/announcements/${encodeURIComponent(id)}`, {
+      method: "PUT", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text }),
+    });
+    if (!r.ok) throw new Error("HTTP " + r.status);
+    clearError();
+    await loadAnnouncements();
+  } catch (e) {
+    showError("保存に失敗しました: " + e.message);
+  }
+}
+
+async function deletePhrase(slot, id) {
+  try {
+    const r = await fetch(`/api/settings/announcements/${encodeURIComponent(id)}`, { method: "DELETE" });
+    if (!r.ok) throw new Error("HTTP " + r.status);
+    await loadAnnouncements();
+  } catch (e) {
+    showError("削除に失敗しました: " + e.message);
+  }
+}
+
+async function generatePhraseAudio(slot, id, item) {
+  const btn = item.querySelector(".phrase-generate");
+  btn.disabled = true;
+  btn.textContent = "生成中…";
+  try {
+    const r = await fetch(`/api/settings/announcements/${encodeURIComponent(id)}/generate`, { method: "POST" });
+    if (!r.ok) throw new Error("HTTP " + r.status + "（既存の音声は変更されていません）");
+    clearError();
+    await loadAnnouncements();
+  } catch (e) {
+    showError("音声の生成に失敗しました: " + e.message);
+    btn.disabled = false;
+    btn.textContent = "🔊 音声を生成";
+  }
+}
+
+async function movePhrase(slot, id, direction) {
+  const phrases = announcementPhrases[slot];
+  const idx = phrases.findIndex((p) => p.id === id);
+  const swapIdx = idx + direction;
+  if (idx === -1 || swapIdx < 0 || swapIdx >= phrases.length) return;
+  [phrases[idx], phrases[swapIdx]] = [phrases[swapIdx], phrases[idx]];
+  renderAnnouncements(slot);
+  try {
+    const r = await fetch(`/api/settings/announcements/${encodeURIComponent(slot)}/order`, {
+      method: "PUT", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ order: phrases.map((p) => p.id) }),
+    });
+    if (!r.ok) throw new Error("HTTP " + r.status);
+  } catch (e) {
+    showError("並び替えの保存に失敗しました: " + e.message);
+    await loadAnnouncements();
+  }
+}
+
 // ---- save handlers ------------------------------------------------------------
 
 async function saveCompany() {
@@ -347,5 +477,7 @@ $("addFaqBtn").addEventListener("click", addFaqRow);
 $("addPhoneBtn").addEventListener("click", () => addContact("phone"));
 $("addAddressBtn").addEventListener("click", () => addContact("address"));
 $("addHolidayBtn").addEventListener("click", addHoliday);
+$("addPreListenBtn").addEventListener("click", () => addPhrase("pre_listen"));
+$("addClosingBtn").addEventListener("click", () => addPhrase("closing"));
 
 loadAll();

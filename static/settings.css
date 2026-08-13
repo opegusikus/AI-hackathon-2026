@@ -89,6 +89,32 @@ body {
 }
 .holiday-add input[type="text"] { flex: 1 1 160px; }
 
+/* announcement phrases */
+.phrase-item {
+  border: 1px solid var(--line); border-radius: var(--radius);
+  padding: 10px 12px; margin-bottom: 8px;
+}
+.phrase-item .phrase-row { display: flex; align-items: flex-start; gap: 8px; }
+.phrase-item textarea.phrase-text {
+  flex: 1 1 auto; font: inherit; font-size: 13px; padding: 6px 8px;
+  border: 1px solid var(--line-strong); border-radius: var(--radius);
+  resize: vertical; min-height: 40px;
+}
+.phrase-item .phrase-controls { display: flex; flex-direction: column; gap: 4px; }
+.phrase-item .phrase-actions {
+  display: flex; align-items: center; gap: 10px; margin-top: 8px; flex-wrap: wrap;
+}
+.phrase-badge { font-size: 11px; font-weight: 700; padding: 2px 8px; border-radius: 999px; }
+.phrase-badge.stale { background: var(--red-wash); color: var(--red); }
+.phrase-badge.ready { background: var(--accent-wash); color: var(--accent); }
+.phrase-item audio { height: 32px; }
+
+.phrase-add { display: flex; gap: 8px; margin-top: 10px; flex-wrap: wrap; }
+.phrase-add input[type="text"] {
+  flex: 1 1 240px; font: inherit; font-size: 13px; padding: 6px 8px;
+  border: 1px solid var(--line-strong); border-radius: var(--radius);
+}
+
 .field { display: flex; flex-direction: column; gap: 4px; margin-bottom: 12px; }
 .field label { font-size: 11px; font-weight: 700; color: var(--ink-dim); text-transform: uppercase; letter-spacing: .03em; }
 .field input, .field select, .field textarea {

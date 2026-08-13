@@ -86,7 +86,7 @@ def _empty_brief(call_id: str, status: str) -> dict:
     return {
         "call_id": call_id, "status": status, "summary": None,
         "caller_name": None, "callback_phone": None, "urgency": None,
-        "category": None, "notes": None,
+        "category": None, "notes": None, "flagged": False,
     }
 
 
@@ -99,7 +99,7 @@ def _no_data_brief(call_id: str) -> dict:
         "call_id": call_id, "status": "no_data",
         "summary": "お客様の発話が記録されていません（応答なし、または通話がすぐに終了しました）。",
         "caller_name": None, "callback_phone": None, "urgency": "none",
-        "category": None, "notes": None,
+        "category": None, "notes": None, "flagged": False,
     }
 
 
@@ -115,22 +115,6 @@ def _validate_urgency(value) -> str:
 def _validate_category(value) -> str:
     category = str(value or "").strip()
     return category if category in _VALID_CATEGORIES else "その他"
-
-
-_FLAGGED_NOTE_PREFIX = (
-    "⚠ この通話は自動チェックで不審な内容として検出されました。"
-    "内容を鵜呑みにせず、必要に応じて元の記録をご確認ください。\n"
-)
-
-
-def _apply_flag_note(notes, flagged: bool):
-    """Surface a guard.screen() BLOCK verdict on the full transcript right
-    where the operator is already looking, instead of silently dropping it —
-    see _resolve_callback_phone's docstring for why the transcript itself
-    can't be trusted to self-report tampering."""
-    if not flagged:
-        return notes
-    return _FLAGGED_NOTE_PREFIX + (notes or "")
 
 
 _HTML_TAG = re.compile(r"<[^>]*>")
@@ -235,9 +219,7 @@ def generate(call_id: str) -> dict:
     category = _validate_category(data.get("category"))
 
     callback_phone = _resolve_callback_phone(pipeline.peek_state(call_id), data.get("callback_phone"))
-    # Flag prefix is our own fixed, trusted string — sanitize the LLM's notes
-    # first, then prepend it, so the prefix is never itself truncated/stripped.
-    notes = _apply_flag_note(_sanitize_text(data.get("notes"), 400), flagged)
+    notes = _sanitize_text(data.get("notes"), 400)
 
     brief = {
         "call_id": call_id,
@@ -248,12 +230,13 @@ def generate(call_id: str) -> dict:
         "urgency": urgency,
         "category": category,
         "notes": notes,
+        "flagged": flagged,
     }
 
     ledger.save_briefing(
         call_id, summary=brief["summary"], caller_name=brief["caller_name"],
         callback_phone=brief["callback_phone"], urgency=brief["urgency"],
-        notes=brief["notes"],
+        notes=brief["notes"], flagged=brief["flagged"],
     )
     ledger.end_call(call_id, outcome=outcome, category=category)
     if not brief["caller_name"] and not brief["callback_phone"]:

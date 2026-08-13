@@ -90,6 +90,37 @@ function initIdle() {
   updateCost(0);
 }
 
+// Fixed, pre-recorded phrases played automatically at the edges of a call —
+// admin-authored in /settings ("this call may be recorded" etc), not
+// something the AI generates. Fetch failures / an empty queue are silent —
+// this is a nice-to-have, never worth blocking or erroring the call over.
+async function playAnnouncementQueue(slot) {
+  // No state.ended check inside the loop: this same function plays BOTH the
+  // pre_listen queue (where ended could become true mid-playback if the call
+  // gets aborted) AND the closing queue (called only AFTER state.ended is
+  // already set — checking it there would always skip the whole queue).
+  // Callers check state.ended themselves after this returns, if it matters.
+  try {
+    const r = await fetch("/api/announcements/" + encodeURIComponent(slot));
+    if (!r.ok) return;
+    const { phrases } = await r.json();
+    for (const p of phrases) {
+      await playAudioUrlAndWait(p.audio_url);
+    }
+  } catch (_) {
+    // announcements are best-effort; never surface this as a call-blocking error
+  }
+}
+
+function playAudioUrlAndWait(url) {
+  return new Promise((resolve) => {
+    const audio = new Audio(url);
+    audio.onended = resolve;
+    audio.onerror = resolve;
+    audio.play().catch(resolve);
+  });
+}
+
 async function startCall() {
   if (state.callActive) return;
   try {
@@ -103,6 +134,8 @@ async function startCall() {
   if (state.ended) return;
   state.callActive = true;
   state.repromptCount = 0;
+  await playAnnouncementQueue("pre_listen");
+  if (state.ended) return;
   if (isHF()) {
     beginCalibration();
   } else {
@@ -537,6 +570,7 @@ async function endCall() {
   } catch (e) {
     showError("引き継ぎカードを生成できませんでした: " + e.message);
   }
+  await playAnnouncementQueue("closing");
   els.reset.classList.remove("hidden");
 }
 

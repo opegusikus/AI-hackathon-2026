@@ -5,7 +5,7 @@ network, no LLM, no DB.
 """
 
 from app.briefing import (
-    _apply_flag_note,
+    _empty_brief,
     _has_urgent_keywords,
     _no_data_brief,
     _resolve_callback_phone,
@@ -45,6 +45,11 @@ def test_no_data_brief_is_distinct_from_low():
     assert brief["status"] == "no_data"
     assert brief["summary"]
     assert brief["category"] is None
+    assert brief["flagged"] is False
+
+
+def test_empty_brief_is_not_flagged():
+    assert _empty_brief("call-123", "empty")["flagged"] is False
 
 
 def test_validate_category_passes_through_valid_values():
@@ -81,24 +86,6 @@ def test_falls_back_to_llm_guess_when_slot_never_captured():
 
 def test_returns_none_when_nothing_is_available():
     assert _resolve_callback_phone(None, None) is None
-
-
-# --- flagging a second-pass guard.screen() BLOCK on the full transcript ----
-
-def test_flag_note_untouched_when_not_flagged():
-    assert _apply_flag_note("既存の備考", False) == "既存の備考"
-    assert _apply_flag_note(None, False) is None
-
-
-def test_flag_note_prepended_when_flagged():
-    n = _apply_flag_note("既存の備考", True)
-    assert n.startswith("⚠")
-    assert "既存の備考" in n
-
-
-def test_flag_note_works_with_no_existing_notes():
-    n = _apply_flag_note(None, True)
-    assert n.startswith("⚠")
 
 
 # --- sanitizing the free-text fields (defense in depth) --------------------

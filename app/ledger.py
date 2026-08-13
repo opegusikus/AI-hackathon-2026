@@ -41,6 +41,8 @@ def init_db(path) -> None:
         brief_cols = {r["name"] for r in con.execute("PRAGMA table_info(briefings)")}
         if "notes" not in brief_cols:
             con.execute("ALTER TABLE briefings ADD COLUMN notes TEXT")
+        if "flagged" not in brief_cols:
+            con.execute("ALTER TABLE briefings ADD COLUMN flagged INTEGER NOT NULL DEFAULT 0")
 
 
 def _connect() -> sqlite3.Connection:
@@ -245,22 +247,22 @@ def get_turns(call_id: str) -> list:
 
 
 def save_briefing(call_id: str, *, summary=None, caller_name=None,
-                  callback_phone=None, urgency=None, notes=None) -> None:
+                  callback_phone=None, urgency=None, notes=None, flagged=False) -> None:
     """Upsert the operator handoff brief. key_facts is not persisted (no column
     in the authoritative schema) — it is returned live to the demo card only."""
     with _connect() as con:
         con.execute(
             """
             INSERT INTO briefings (call_id, summary, caller_name, callback_phone,
-                                   urgency, notes, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?)
+                                   urgency, notes, flagged, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(call_id) DO UPDATE SET
                 summary=excluded.summary, caller_name=excluded.caller_name,
                 callback_phone=excluded.callback_phone, urgency=excluded.urgency,
-                notes=excluded.notes, created_at=excluded.created_at
+                notes=excluded.notes, flagged=excluded.flagged, created_at=excluded.created_at
             """,
             (call_id, summary, caller_name, callback_phone, urgency,
-             notes, _utcnow()),
+             notes, int(bool(flagged)), _utcnow()),
         )
 
 

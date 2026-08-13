@@ -93,6 +93,30 @@
       </section>
 
       <section class="panel">
+        <h2>通話アナウンス</h2>
+        <p class="hint">
+          会話の外側（AIが聞き始める前・通話終了時）で、決まった文言をそのまま読み上げます。
+          「この通話は録音されます」等、AIに言い換えさせたくない案内文に使ってください。
+          途中の会話自体はここでは変更できません（AIが状況に応じて応答します）。
+          追加・編集後は音声の再生成が必要です。
+        </p>
+
+        <h3 class="sub">聞き始める前に流す案内</h3>
+        <div id="preListenList"></div>
+        <div class="phrase-add">
+          <input type="text" id="newPreListenText" placeholder="例: この通話は品質向上のため録音されます">
+          <button class="secondary" id="addPreListenBtn">+ 追加</button>
+        </div>
+
+        <h3 class="sub">通話終了時に流す案内</h3>
+        <div id="closingList"></div>
+        <div class="phrase-add">
+          <input type="text" id="newClosingText" placeholder="例: お電話ありがとうございました">
+          <button class="secondary" id="addClosingBtn">+ 追加</button>
+        </div>
+      </section>
+
+      <section class="panel">
         <h2>FAQ管理 <span class="hint" style="display:inline">保存すると自動的に再学習されます</span></h2>
         <div id="faqList"></div>
         <button class="secondary" id="addFaqBtn">+ 新しいFAQを追加</button>

@@ -22,7 +22,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from app import analytics, briefing, faq, ledger, pipeline, settings, simulate, warmup
+from app import analytics, announcements, briefing, faq, ledger, pipeline, settings, simulate, warmup
 from app.llm import get_client
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -293,6 +293,61 @@ async def regenerate_audio():
     if not ok:
         return Response(status_code=502, content="TTS generation failed — closed.wav left unchanged")
     return {"status": "ok"}
+
+
+# --- pre-listen / closing announcement phrases ------------------------------
+
+@app.get("/api/announcements/{slot}")
+async def get_playable_announcements(slot: str):
+    """Public (no settings context) — the live call page fetches this at
+    call start/end. Only returns phrases with generated, non-stale audio."""
+    if slot not in announcements.VALID_SLOTS:
+        return Response(status_code=404, content="unknown slot")
+    phrases = announcements.list_playable(slot)
+    return {"phrases": [{"id": p["id"], "audio_url": f"/announcements/{p['id']}.wav"} for p in phrases]}
+
+
+@app.get("/api/settings/announcements")
+async def list_announcement_phrases(slot: str | None = None):
+    return {"phrases": announcements.list_phrases(slot)}
+
+
+@app.post("/api/settings/announcements")
+async def create_announcement_phrase(body: dict = Body(...)):
+    phrase = announcements.add_phrase(body.get("slot", ""), body.get("text", ""))
+    if phrase is None:
+        return Response(status_code=400, content="slot must be 'pre_listen' or 'closing', text required")
+    return phrase
+
+
+@app.put("/api/settings/announcements/{phrase_id}")
+async def update_announcement_phrase(phrase_id: str, body: dict = Body(...)):
+    if not announcements.update_phrase(phrase_id, body.get("text", "")):
+        return Response(status_code=404, content="unknown phrase")
+    return {"id": phrase_id}
+
+
+@app.delete("/api/settings/announcements/{phrase_id}")
+async def delete_announcement_phrase(phrase_id: str):
+    if not announcements.delete_phrase(phrase_id):
+        return Response(status_code=404, content="unknown phrase")
+    return {"id": phrase_id}
+
+
+@app.put("/api/settings/announcements/{slot}/order")
+async def reorder_announcement_phrases(slot: str, body: dict = Body(...)):
+    if slot not in announcements.VALID_SLOTS:
+        return Response(status_code=404, content="unknown slot")
+    announcements.reorder_phrases(slot, body.get("order") or [])
+    return {"slot": slot}
+
+
+@app.post("/api/settings/announcements/{phrase_id}/generate")
+async def generate_announcement_audio(phrase_id: str):
+    ok = await asyncio.to_thread(announcements.generate_phrase_audio, phrase_id)
+    if not ok:
+        return Response(status_code=502, content="TTS generation failed — audio left unchanged")
+    return {"id": phrase_id, "status": "ok"}
 
 
 @app.get("/api/operator/board")
