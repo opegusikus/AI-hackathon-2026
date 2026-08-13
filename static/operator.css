@@ -19,6 +19,7 @@
   --blue-wash: #e8eefc;
   --green: #15803d;
   --green-wash: #e9f7ee;
+  --warn: #eab308;         /* suspicious-content flag icon only — not a badge color */
 
   --radius: 3px;
 }
@@ -49,6 +50,44 @@ body {
   padding: 6px 10px; border-radius: var(--radius);
 }
 #op-topbar a:hover { background: var(--line); color: var(--ink); }
+
+/* ---- hamburger menu ---- */
+.menu-toggle {
+  appearance: none; border: none; background: none; cursor: pointer;
+  font-size: 20px; line-height: 1; color: var(--ink);
+  padding: 6px 10px; border-radius: var(--radius);
+}
+.menu-toggle:hover { background: var(--line); }
+
+#menuBackdrop {
+  position: fixed; inset: 0; background: rgba(0, 0, 0, .28);
+  z-index: 40; opacity: 0; pointer-events: none;
+  transition: opacity .2s ease;
+}
+#menuBackdrop.open { opacity: 1; pointer-events: auto; }
+
+#sideMenu {
+  position: fixed; top: 0; right: 0; height: 100vh;
+  width: 33vw; min-width: 260px; max-width: 420px;
+  background: var(--bg); border-left: 1px solid var(--line-strong);
+  box-shadow: -6px 0 24px rgba(0, 0, 0, .15);
+  z-index: 50;
+  display: flex; flex-direction: column;
+  padding: 20px 16px;
+  transform: translateX(100%);
+  transition: transform .22s ease;
+}
+#sideMenu.open { transform: translateX(0); }
+
+.menu-item {
+  display: block; width: 100%; box-sizing: border-box;
+  text-decoration: none; text-align: left; cursor: pointer;
+  appearance: none; border: none; background: none;
+  color: var(--ink); font: inherit; font-weight: 600; font-size: 14px;
+  padding: 12px 14px; border-radius: var(--radius);
+}
+.menu-item:hover { background: var(--line); }
+.menu-spacer { flex: 1 1 auto; }
 
 /* ---- main layout: 50/50 split ---- */
 #op-main { flex: 1 1 auto; display: flex; min-height: 0; }
@@ -111,7 +150,10 @@ body {
 .ticket.dragging { opacity: .4; }
 
 .ticket-top { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
-.ticket-name { font-weight: 600; font-size: 13px; }
+.ticket-name { font-weight: 600; font-size: 13px; display: inline-flex; align-items: center; gap: 5px; }
+
+.flag-badge { display: inline-flex; align-items: center; vertical-align: middle; color: var(--warn); flex: 0 0 auto; }
+.flag-icon { display: block; }
 .ticket-time { font-size: 11px; color: var(--ink-dim); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .ticket-sum { font-size: 12px; color: var(--ink-dim); line-height: 1.4; overflow: hidden; text-overflow: ellipsis; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
 .ticket-tags { display: flex; gap: 6px; flex-wrap: wrap; }
@@ -138,7 +180,8 @@ body {
 }
 #op-workzone .wz-empty { color: var(--ink-dim); font-size: 13px; margin-top: 40px; text-align: center; }
 
-.wz-title { font-size: 24px; font-weight: 700; margin: 0 0 2px; }
+.wz-title { font-size: 24px; font-weight: 700; margin: 0 0 2px; display: flex; align-items: center; gap: 8px; }
+.wz-title .flag-badge svg { width: 22px; height: 22px; }
 .wz-duration { font-variant-numeric: tabular-nums; }
 .wz-section { margin-bottom: 18px; font-size: 24px; }
 .wz-label { font-size: 0.6em; color: var(--green); font-weight: 700; letter-spacing: .03em; text-transform: uppercase; margin-bottom: 4px; }

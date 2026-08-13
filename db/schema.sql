@@ -66,8 +66,74 @@ CREATE TABLE IF NOT EXISTS briefings (
     callback_phone TEXT,                      -- masked
     urgency        TEXT,                      -- high|normal|low|none (none = no caller data)
     notes          TEXT,                      -- caveats/contradictions/ambiguities, not a scripted reply
+    flagged        INTEGER NOT NULL DEFAULT 0, -- guard.screen() BLOCK on the full transcript (briefing.py)
     created_at     TEXT NOT NULL
 );
 
 CREATE INDEX IF NOT EXISTS idx_llm_call ON llm_calls(call_id);
 CREATE INDEX IF NOT EXISTS idx_llm_stage ON llm_calls(stage);
+
+-- Company/AI configuration, editable via the settings page. Read fresh on
+-- every use (app/settings.py) rather than cached, since it changes rarely
+-- and a DB read is cheap.
+CREATE TABLE IF NOT EXISTS settings (
+    key   TEXT PRIMARY KEY,
+    value TEXT
+);
+
+-- Per-weekday operating hours, Python's date.weekday() convention (0=Mon .. 6=Sun).
+-- Replaces the old flat 9-18 constant in app/pipeline.py.
+CREATE TABLE IF NOT EXISTS business_hours (
+    weekday    INTEGER PRIMARY KEY,
+    is_closed  INTEGER NOT NULL DEFAULT 0,
+    open_time  TEXT,                      -- "09:00"
+    close_time TEXT                       -- "18:00"
+);
+
+-- FAQ knowledge base, editable via settings. Source of truth once migrated
+-- from data/faq_ja.yaml (app/faq.py migrates it in automatically the first
+-- time this table is empty) — the YAML is a one-time seed only after that,
+-- not a second source of truth.
+CREATE TABLE IF NOT EXISTS faq_entries (
+    id   TEXT PRIMARY KEY,
+    q    TEXT NOT NULL,
+    a    TEXT NOT NULL,
+    tags TEXT                             -- JSON array as text, optional
+);
+
+-- Labeled phone numbers / addresses (e.g. "問い合わせ用" vs "契約者様サポート"
+-- for phone, "本社" vs "福岡支店" for address) — lets the AI pick the
+-- contextually right one instead of always reciting a single flat value.
+-- Migrated in from the old flat settings.company_phone/company_address keys
+-- the first time this table is empty (app/settings.py).
+CREATE TABLE IF NOT EXISTS company_contacts (
+    id         TEXT PRIMARY KEY,
+    type       TEXT NOT NULL,              -- 'phone' | 'address'
+    label      TEXT NOT NULL,
+    value      TEXT NOT NULL,
+    sort_order INTEGER NOT NULL DEFAULT 0
+);
+
+-- One-off date overrides on top of the weekly business_hours pattern (e.g. an
+-- unplanned maintenance day). A specific date here beats the weekday default
+-- when both apply — see app/settings.py's resolve_open().
+CREATE TABLE IF NOT EXISTS holiday_overrides (
+    date      TEXT PRIMARY KEY,            -- "2026-08-15"
+    label     TEXT,
+    is_closed INTEGER NOT NULL DEFAULT 1
+);
+
+-- Fixed, pre-recorded announcements played automatically at the edges of a
+-- call — before the AI starts listening, and at call end/handoff. The
+-- ongoing conversation in between stays fully dynamic/LLM-driven; this is
+-- deliberately NOT a scripting system for the conversation itself, just for
+-- mandatory/branding announcements a company wants said verbatim (e.g. "this
+-- call may be recorded"). Every call plays the full queue for its slot, in
+-- sort_order, every time — no per-phrase conditions in this pass.
+CREATE TABLE IF NOT EXISTS announcement_phrases (
+    id                 TEXT PRIMARY KEY,
+    slot               TEXT NOT NULL,       -- 'pre_listen' | 'closing'
+    text               TEXT NOT NULL,
+    sort_order         INTEGER NOT NULL DEFAULT 0,
+    audio_generated_at TEXT                 -- NULL = never generated, or stale (text edited since)
+);

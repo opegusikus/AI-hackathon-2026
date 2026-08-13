@@ -18,6 +18,25 @@ function jtime(iso) {
   });
 }
 
+// "08/13 17:01–17:02 (1分)" — start keeps the date (history spans many days,
+// unlike the operator board's same-day tickets), end is time-only since a
+// call never crosses midnight in practice.
+function durationRangeLabel(startedAt, endedAt) {
+  if (!startedAt) return "—";
+  const start = new Date(startedAt);
+  if (isNaN(start)) return "—";
+  const startStr = start.toLocaleString("ja-JP", {
+    month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit",
+  });
+  if (!endedAt) return startStr;
+  const end = new Date(endedAt);
+  if (isNaN(end)) return startStr;
+  const secs = Math.max(0, Math.round((end - start) / 1000));
+  const dur = secs < 60 ? `${secs}秒` : `${Math.round(secs / 60)}分`;
+  const endStr = end.toLocaleTimeString("ja-JP", { hour: "2-digit", minute: "2-digit" });
+  return `${startStr}–${endStr} (${dur})`;
+}
+
 // ---- call list ----------------------------------------------------------
 
 async function loadList(selectId) {
@@ -32,7 +51,7 @@ async function loadList(selectId) {
           ${c.outcome ? `<span class="ci-outcome oc-${esc(c.outcome)}">${esc(OUTCOME[c.outcome] || c.outcome)}</span>` : ""}
         </div>
         <div class="ci-sum">${c.summary ? esc(c.summary.slice(0, 60)) : (c.caller_name ? esc(c.caller_name) + "様" : "（引き継ぎカードなし）")}</div>
-        <div class="ci-meta dim">${jtime(c.started_at)} · ${c.turn_count || 0}ターン${c.category ? " · " + esc(c.category) : ""} · ¥${(c.jpy || 0).toFixed(2)}</div>
+        <div class="ci-meta dim">${durationRangeLabel(c.started_at, c.ended_at)} · ${c.turn_count || 0}ターン${c.category ? " · " + esc(c.category) : ""} · ¥${(c.jpy || 0).toFixed(2)}</div>
       </button>`).join("") : `<div class="dim">通話履歴がありません</div>`;
 
     for (const el of document.querySelectorAll(".call-item")) {
@@ -64,7 +83,7 @@ function render(d) {
   const c = d.call || {};
   $("detailTitle").innerHTML =
     `通話 <span class="mono">${esc((c.id || "").slice(0, 8))}</span> ` +
-    `<span class="hint">${jtime(c.started_at)} · ${c.turn_count || 0}ターン · ` +
+    `<span class="hint">${durationRangeLabel(c.started_at, c.ended_at)} · ${c.turn_count || 0}ターン · ` +
     `¥${(c.jpy || 0).toFixed(2)} ($${(c.total_cost_usd || 0).toFixed(6)})</span>`;
 
   const turns = (d.turns || []).map((t) => {

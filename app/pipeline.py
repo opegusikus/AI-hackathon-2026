@@ -17,10 +17,9 @@ import asyncio
 import base64
 import json
 import re
-from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from app import faq, guard, ledger
+from app import faq, guard, ledger, settings
 from app.llm import call_llm
 
 # --- model + tuning constants --------------------------------------------
@@ -90,8 +89,14 @@ ASR_RETRY_MESSAGE = (
     "恐れ入りますが、もう一度お願いできますでしょうか。"
 )
 
-REPLY_SYSTEM = (
-    "あなたは熊本の引越し会社のコールセンターの、丁寧なAIオペレーターです。\n"
+# Safety-critical rules — NOT settings-editable. These exist because of real
+# bugs found on real calls this project: the phone-ownership wording mix-up,
+# repeated multi-turn slogs, and the irreversible-action guarantee that is
+# this product's core pitch ("the AI receives and relays, never acts
+# irreversibly"). A non-engineer editing a free-text prompt field could
+# silently undo any of these; only settings.get("additional_ai_notes") gets
+# appended on top, in a clearly-delimited block — see _build_reply_system().
+_REPLY_SAFETY_RULES = (
     "【応答の長さ】丁寧な敬語で、最大2文・日本語60字以内。"
     "前置きや重複した謝辞は不要です。直前の自分の応答と同じ言い回しは繰り返さないでください。\n"
     "【登場人物】電話をかけてきた相手は『お客様』です。"
@@ -104,6 +109,41 @@ REPLY_SYSTEM = (
     "特別な割引の約束など、後戻りできない対応は一切できません。"
     "そのような確約を求められた場合のみ、担当者より折り返しご連絡する旨をお伝えください。"
 )
+
+
+def _contacts_block() -> str:
+    """Labeled phone numbers / addresses (e.g. "問い合わせ用" vs "契約者様
+    サポート"), so the reply model can pick the contextually right one
+    instead of always reciting a single flat value."""
+    phones = settings.list_contacts("phone")
+    addresses = settings.list_contacts("address")
+    if not phones and not addresses:
+        return ""
+    lines = []
+    if phones:
+        lines.append("電話番号:")
+        lines += [f"- {c['label']}: {c['value']}" for c in phones]
+    if addresses:
+        lines.append("住所:")
+        lines += [f"- {c['label']}: {c['value']}" for c in addresses]
+    return (
+        "\n以下の連絡先情報の中から、お客様の状況に最も適したものをご案内してください:\n"
+        + "\n".join(lines) + "\n"
+    )
+
+
+def _build_reply_system() -> str:
+    company = settings.get("company_name") or "引越し会社"
+    area = (settings.get("service_area") or "").strip()
+    notes = (settings.get("additional_ai_notes") or "").strip()
+
+    header = f"あなたは{company}のコールセンターの、丁寧なAIオペレーターです。"
+    if area:
+        header += f"対応エリアは{area}です。"
+    header += "\n"
+
+    extra = f"\n【追加ルール（担当者が設定）】\n{notes}\n" if notes else ""
+    return header + _REPLY_SAFETY_RULES + _contacts_block() + extra
 
 REPLY_GROUNDING_NOTE = (
     "\n次のFAQ情報を使って、お客様のご質問に具体的に(金額や条件も含めて)お答えください。"
@@ -371,7 +411,7 @@ async def _classify(call_id, turn_index, transcript, traces) -> dict:
 async def _reply(call_id, turn_index, state, intent, faq_context, escalated, traces):
     """Generate the Japanese reply: grounded in FAQ context when answering, or a
     polite escalation that actively collects missing caller info. Never both."""
-    system = REPLY_SYSTEM
+    system = _build_reply_system()
     if escalated or not faq_context:
         system += _escalation_note(state, intent)
     else:
@@ -424,10 +464,6 @@ PIPELINE_ERROR_MESSAGE = (
 # no resolution is worse than being direct about the outage).
 MAX_CONSECUTIVE_FAILURES = 2
 
-BUSINESS_HOURS_START = 9
-BUSINESS_HOURS_END = 18
-_JST = timezone(timedelta(hours=9))
-
 # Don't tell the caller to call back — keep them "on the line" for a human.
 # This demo has no live-transfer mechanism, so the honest equivalent of
 # "hand off to a person" is: don't end the call, and make sure the ticket
@@ -437,19 +473,22 @@ CONNECTING_MESSAGE = (
     "担当者にお繋ぎいたしますので、少々そのままお待ちください。"
 )
 # Outside business hours nobody's there to hand off to anyway, so ending the
-# call here is fine. Pre-recorded, NOT generated live — this fires exactly
-# when the TTS API might also be the thing that's down, so speaking it can't
-# depend on a working API call.
+# call here is fine. Generic on purpose — hours are per-weekday and
+# settings-editable now, so a specific time here would drift out of sync.
+# The SPOKEN audio (closed.wav) can still mention specific hours since it's
+# regenerated from current settings whenever they change (see
+# static/closed.wav generation via /api/settings/audio/regenerate) — it's
+# pre-recorded, NOT generated live, since this fires exactly when the TTS
+# API might also be the thing that's down.
 CLOSED_MESSAGE = (
-    "申し訳ございません。ただいまシステムに問題が発生しており、"
-    "また営業時間外のため、お電話を承ることができません。"
-    "営業時間は9時から18時です。恐れ入りますが、営業時間内に改めておかけ直しください。"
+    "申し訳ございません。ただいま営業時間外のため、お電話を承ることができません。"
+    "恐れ入りますが、営業時間内に改めておかけ直しください。"
 )
 _CLOSED_AUDIO_PATH = Path(__file__).resolve().parents[1] / "static" / "closed.wav"
 
 
 def _is_business_hours() -> bool:
-    return BUSINESS_HOURS_START <= datetime.now(_JST).hour < BUSINESS_HOURS_END
+    return settings.is_open_now()
 
 
 def _closed_audio_b64() -> str | None:
@@ -457,6 +496,45 @@ def _closed_audio_b64() -> str | None:
         return base64.b64encode(_CLOSED_AUDIO_PATH.read_bytes()).decode("ascii")
     except OSError:
         return None
+
+
+def _closed_spoken_text() -> str:
+    """The audio-only spoken version of CLOSED_MESSAGE — allowed to mention
+    specific hours (unlike the generic on-screen CLOSED_MESSAGE) since this
+    is only ever baked into closed.wav via an explicit regenerate action,
+    never spoken live from this string directly."""
+    hours = [h for h in settings.get_business_hours()
+             if not h["is_closed"] and h.get("open_time") and h.get("close_time")]
+    hours_text = ""
+    if hours:
+        # A single shared schedule for the spoken summary — a business
+        # needing per-day spoken detail here is out of scope.
+        h = hours[0]
+        hours_text = f"営業時間は{h['open_time']}から{h['close_time']}です。"
+    return (
+        "申し訳ございません。ただいまシステムに問題が発生しており、"
+        "また営業時間外のため、お電話を承ることができません。"
+        f"{hours_text}恐れ入りますが、営業時間内に改めておかけ直しください。"
+    )
+
+
+def regenerate_closed_audio(client=None) -> bool:
+    """Regenerate static/closed.wav from current settings (voice + business
+    hours). A live TTS call — explicit admin action only, never automatic,
+    so a failure here can't silently break the one message that's supposed
+    to survive a TTS outage. Returns False (leaving the existing file
+    untouched) on any failure."""
+    text = _closed_spoken_text()
+    voice = settings.get("tts_voice") or TTS_VOICE
+    try:
+        resp, _trace = call_llm(
+            "tts", TTS_MODEL, endpoint="speech", client=client,
+            input=text, voice=voice, response_format="wav",
+        )
+    except Exception:
+        return False
+    _CLOSED_AUDIO_PATH.write_bytes(resp.content)
+    return True
 
 
 async def process_turn(call_id: str, audio_bytes: bytes, audio_format: str = "wav") -> dict:

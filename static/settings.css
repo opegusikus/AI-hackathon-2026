@@ -1,0 +1,159 @@
+/* Settings page — same design system as /operator: white, black, one accent
+   (#0f8f75), gray. Status colors reserved for badges elsewhere, not used here. */
+
+:root {
+  --bg: #ffffff;
+  --ink: #0a0a0a;
+  --ink-dim: #6b7280;
+  --line: #e5e7eb;
+  --line-strong: #d1d5db;
+  --accent: #0f8f75;
+  --accent-wash: #e6f5f1;
+  --red: #dc2626;
+  --red-wash: #fdecec;
+  --radius: 3px;
+}
+
+* { box-sizing: border-box; }
+html, body { height: 100%; margin: 0; }
+body {
+  background: var(--bg);
+  color: var(--ink);
+  font-family: system-ui, "Segoe UI", "Hiragino Kaku Gothic ProN", "Meiryo", sans-serif;
+}
+
+#app { min-height: 100vh; display: flex; flex-direction: column; }
+
+#op-topbar {
+  flex: 0 0 auto;
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 14px 22px;
+  /* border-bottom: 1px solid var(--line); */
+  box-shadow: 0 0 4px rgba(0, 0, 0, 0.15);
+}
+#op-topbar .brand { display: flex; align-items: center; gap: 8px; font-weight: 700; font-size: 32px; letter-spacing: .02em; }
+#op-topbar .brand .logo { height: 2em; width: auto; display: block; }
+#op-topbar .brand span { color: var(--ink-dim); font-weight: 500; margin-left: 8px; font-size: 0.6em; }
+#op-topbar a {
+  color: var(--ink-dim); text-decoration: none; font-size: 13px;
+  padding: 6px 10px; border-radius: var(--radius);
+}
+#op-topbar a:hover { background: var(--line); color: var(--ink); }
+
+#banner {
+  flex: 0 0 auto; background: var(--red-wash); color: var(--red);
+  padding: 8px 22px; font-size: 13px; border-bottom: 1px solid var(--line);
+}
+.hidden { display: none !important; }
+
+#settingsMain {
+  flex: 1 1 auto;
+  max-width: 720px;
+  width: 100%;
+  margin: 0 auto;
+  padding: 24px 20px 60px;
+  display: flex; flex-direction: column; gap: 20px;
+}
+
+.panel {
+  border: 1px solid var(--line); border-radius: var(--radius);
+  padding: 18px 20px;
+}
+.panel h2 { margin: 0 0 4px; font-size: 15px; font-weight: 700; }
+.panel .hint { margin: 0 0 14px; font-size: 12.5px; color: var(--ink-dim); line-height: 1.5; }
+.panel h3.sub { margin: 20px 0 4px; padding-top: 16px; border-top: 1px solid var(--line); font-size: 13px; font-weight: 700; }
+
+.add-row { margin-top: 8px; }
+
+.list-item {
+  display: flex; align-items: center; gap: 8px;
+  padding: 8px 0; border-bottom: 1px solid var(--line);
+}
+.list-item:last-child { border-bottom: none; }
+.list-item input.label-input { flex: 0 0 140px; }
+.list-item input.value-input { flex: 1 1 auto; }
+.list-item input {
+  font: inherit; font-size: 13px; padding: 6px 8px;
+  border: 1px solid var(--line-strong); border-radius: var(--radius);
+}
+.list-item .icon-btn {
+  appearance: none; border: none; background: none; cursor: pointer;
+  color: var(--ink-dim); font-size: 13px; padding: 4px 8px; border-radius: var(--radius);
+}
+.list-item .icon-btn:hover { background: var(--red-wash); color: var(--red); }
+
+.holiday-add { display: flex; gap: 8px; margin-top: 10px; flex-wrap: wrap; }
+.holiday-add input[type="date"], .holiday-add input[type="text"] {
+  font: inherit; font-size: 13px; padding: 6px 8px;
+  border: 1px solid var(--line-strong); border-radius: var(--radius);
+}
+.holiday-add input[type="text"] { flex: 1 1 160px; }
+
+/* announcement phrases */
+.phrase-item {
+  border: 1px solid var(--line); border-radius: var(--radius);
+  padding: 10px 12px; margin-bottom: 8px;
+}
+.phrase-item .phrase-row { display: flex; align-items: flex-start; gap: 8px; }
+.phrase-item textarea.phrase-text {
+  flex: 1 1 auto; font: inherit; font-size: 13px; padding: 6px 8px;
+  border: 1px solid var(--line-strong); border-radius: var(--radius);
+  resize: vertical; min-height: 40px;
+}
+.phrase-item .phrase-controls { display: flex; flex-direction: column; gap: 4px; }
+.phrase-item .phrase-actions {
+  display: flex; align-items: center; gap: 10px; margin-top: 8px; flex-wrap: wrap;
+}
+.phrase-badge { font-size: 11px; font-weight: 700; padding: 2px 8px; border-radius: 999px; }
+.phrase-badge.stale { background: var(--red-wash); color: var(--red); }
+.phrase-badge.ready { background: var(--accent-wash); color: var(--accent); }
+.phrase-item audio { height: 32px; }
+
+.phrase-add { display: flex; gap: 8px; margin-top: 10px; flex-wrap: wrap; }
+.phrase-add input[type="text"] {
+  flex: 1 1 240px; font: inherit; font-size: 13px; padding: 6px 8px;
+  border: 1px solid var(--line-strong); border-radius: var(--radius);
+}
+
+.field { display: flex; flex-direction: column; gap: 4px; margin-bottom: 12px; }
+.field label { font-size: 11px; font-weight: 700; color: var(--ink-dim); text-transform: uppercase; letter-spacing: .03em; }
+.field input, .field select, .field textarea {
+  font: inherit; font-size: 14px; padding: 8px 10px;
+  border: 1px solid var(--line-strong); border-radius: var(--radius);
+  background: var(--bg); color: var(--ink);
+}
+.field textarea { resize: vertical; min-height: 70px; }
+
+button.primary, button.save {
+  appearance: none; border: 1px solid var(--accent); background: var(--accent);
+  color: #fff; font: inherit; font-weight: 700; font-size: 13px;
+  padding: 8px 16px; border-radius: var(--radius); cursor: pointer;
+}
+button.primary:hover, button.save:hover { opacity: .9; }
+button.secondary {
+  appearance: none; border: 1px solid var(--line-strong); background: var(--bg);
+  color: var(--ink); font: inherit; font-weight: 600; font-size: 13px;
+  padding: 8px 14px; border-radius: var(--radius); cursor: pointer;
+}
+button.secondary:hover { background: var(--line); }
+button.danger { color: var(--red); border-color: var(--red-wash); }
+button.danger:hover { background: var(--red-wash); }
+
+.save-row { display: flex; align-items: center; gap: 10px; margin-top: 4px; }
+.save-status { font-size: 12px; color: var(--accent); }
+
+/* business hours grid */
+.hours-row {
+  display: grid; grid-template-columns: 40px 1fr auto 1fr; align-items: center;
+  gap: 10px; padding: 6px 0; border-bottom: 1px solid var(--line);
+  font-size: 13px;
+}
+.hours-row:last-of-type { border-bottom: none; }
+.hours-row .wd { font-weight: 700; }
+.hours-row input[type="time"] { font: inherit; padding: 4px 6px; border: 1px solid var(--line-strong); border-radius: var(--radius); width: 100%; }
+.hours-row label.closed-toggle { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--ink-dim); white-space: nowrap; }
+
+/* faq list */
+.faq-item { border: 1px solid var(--line); border-radius: var(--radius); padding: 12px; margin-bottom: 10px; }
+.faq-item .field { margin-bottom: 8px; }
+.faq-item-actions { display: flex; gap: 8px; justify-content: flex-end; }

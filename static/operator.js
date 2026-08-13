@@ -16,6 +16,13 @@ for (const el of document.querySelectorAll(".op-tab")) TAB_EL[el.dataset.status]
 const URGENCY_LABEL = { high: "高", normal: "中", low: "低", none: "データなし" };
 const OUTCOME_LABEL = { resolved: "解決", escalated: "引き継ぎ", abandoned: "切断" };
 
+// Shown when briefing.py's guard.screen() flagged the full transcript as
+// suspicious (prompt-injection-shaped content etc) — see app/briefing.py's
+// `flagged` field. Not from the AI's own JSON output; a separate,
+// deterministic check, so this can't be talked out of appearing by
+// whatever the flagged content says.
+const FLAG_ICON = `<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="flag-icon" title="通話内容が自動チェックで不審と判定されました"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4"/><path d="M12 17h.01"/></svg>`;
+
 let selectedId = null;
 let isDragging = false;
 let activeTab = "new";
@@ -78,6 +85,14 @@ function ticketCard(t) {
   const uBadge = u ? `<span class="badge badge-${u || "none"}">${URGENCY_LABEL[u] || u}</span>` : "";
   const oBadge = t.outcome ? `<span class="badge badge-${esc(t.outcome)}">${OUTCOME_LABEL[t.outcome] || t.outcome}</span>` : "";
   const cBadge = t.category ? `<span class="badge badge-category">${esc(t.category)}</span>` : "";
+  // Flags whether a callback number was captured — never the number itself.
+  // The real digits stay in the workzone detail panel only; showing them on
+  // the at-a-glance list card would leak PII into a view meant for scanning,
+  // not reading.
+  const phoneBadge = t.callback_phone
+    ? `<span class="badge badge-resolved">☎ 番号あり</span>`
+    : `<span class="badge badge-none">☎ 番号なし</span>`;
+  const flagBadge = t.flagged ? `<span class="flag-badge" title="通話内容が自動チェックで不審と判定されました">${FLAG_ICON}</span>` : "";
   const name = t.caller_name ? esc(t.caller_name) + " 様" : "不明な発信者";
   const summary = t.summary ? esc(t.summary) : "（要約なし）";
   return `
@@ -87,7 +102,7 @@ function ticketCard(t) {
         <span class="ticket-time">${timeLabel(t.ended_at)}</span>
       </div>
       <div class="ticket-sum">${summary}</div>
-      <div class="ticket-tags">${cBadge}${uBadge}${oBadge}</div>
+      <div class="ticket-tags">${cBadge}${uBadge}${oBadge}${phoneBadge}${flagBadge}</div>
     </div>`;
 }
 
@@ -218,6 +233,8 @@ function renderWorkzone(d) {
         <div class="wz-value">${oBadge || "—"}</div></div>
       <div class="wz-quick"><div class="wz-label">折り返し先</div>
         <div class="wz-value">${b.callback_phone ? esc(b.callback_phone) : "—"}</div></div>
+      <div class="wz-quick"><div class="wz-label">セキュリティ</div>
+        <div class="wz-value">${b.flagged ? `<span class="flag-badge" title="通話内容が自動チェックで不審と判定されました">${FLAG_ICON}</span>` : "—"}</div></div>
     </div>
 
     <div class="wz-section">
@@ -259,9 +276,26 @@ async function pollHealth() {
   }
 }
 
+// ---- hamburger menu -------------------------------------------------------
+
+function openMenu() {
+  $("sideMenu").classList.add("open");
+  $("menuBackdrop").classList.add("open");
+}
+function closeMenu() {
+  $("sideMenu").classList.remove("open");
+  $("menuBackdrop").classList.remove("open");
+}
+function wireMenu() {
+  $("menuToggle")?.addEventListener("click", openMenu);
+  $("menuBackdrop")?.addEventListener("click", closeMenu);
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeMenu(); });
+}
+
 // ---- init -----------------------------------------------------------------
 
 wireTabs();
+wireMenu();
 loadBoard();
 pollTimer = setInterval(loadBoard, 12000);
 pollHealth();

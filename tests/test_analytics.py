@@ -20,7 +20,7 @@ def db(tmp_path):
     return tmp_path / "test.db"
 
 
-def _insert_llm_call(minutes_ago: float, error: str | None):
+def _insert_llm_call(minutes_ago: float, error: str | None, stage: str = "reply"):
     # Match ledger._utcnow()'s exact format ('T'-separated ISO, not SQLite's
     # datetime()'s space-separated one) — using the wrong format here would
     # test the fix against data that doesn't look like what production
@@ -29,8 +29,8 @@ def _insert_llm_call(minutes_ago: float, error: str | None):
     with ledger._connect() as con:
         con.execute(
             """INSERT INTO llm_calls (call_id, stage, requested_model, error, created_at)
-               VALUES (?, 'reply', 'google/gemini-2.5-flash-lite', ?, ?)""",
-            (None, error, created_at),
+               VALUES (?, ?, 'google/gemini-2.5-flash-lite', ?, ?)""",
+            (None, stage, error, created_at),
         )
 
 
@@ -54,3 +54,28 @@ def test_mixed_old_and_recent(db):
     _insert_llm_call(minutes_ago=2, error="recent 1")
     _insert_llm_call(minutes_ago=1, error="recent 2")
     assert analytics.recent_error_count(minutes=5) == 2
+
+
+# --- warmup/sim_customer exclusion -------------------------------------------
+# Real incident: every server restart re-runs warmup, so a dev restarting
+# several times while iterating generates a burst of boot-time-only errors
+# that have nothing to do with whether the LIVE pipeline is healthy — this
+# was falsely tripping "degraded" and blocking real customers from starting
+# a call, even though warmup errors say nothing about the transcribe/reply/
+# tts stages a real call actually goes through.
+
+def test_ignores_warmup_errors(db):
+    for _ in range(5):
+        _insert_llm_call(minutes_ago=1, error="InternalServerError: warmup failed", stage="warmup")
+    assert analytics.recent_error_count(minutes=5) == 0
+
+
+def test_ignores_sim_customer_errors(db):
+    _insert_llm_call(minutes_ago=1, error="RuntimeError: test harness failure", stage="sim_customer")
+    assert analytics.recent_error_count(minutes=5) == 0
+
+
+def test_counts_real_stage_errors_alongside_ignored_ones(db):
+    _insert_llm_call(minutes_ago=1, error="warmup noise", stage="warmup")
+    _insert_llm_call(minutes_ago=1, error="a real transcribe failure", stage="transcribe")
+    assert analytics.recent_error_count(minutes=5) == 1
