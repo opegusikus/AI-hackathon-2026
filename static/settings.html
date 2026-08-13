@@ -1,0 +1,105 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>つなぎ — 設定</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>⚙</text></svg>">
+  <link rel="stylesheet" href="/settings.css">
+</head>
+<body>
+  <div id="app">
+        <header id="op-topbar">
+      <div class="brand"><img class="logo" id="logo" src="/assets/logo/logo.svg" alt="つなぎ">うなぎつなぎ<span>オペレーター受付</span></div>
+      <div>
+        <div><a href="/operator">← オペレーター</a></div>
+      </div>
+    </header>
+
+    <div id="banner" class="hidden"></div>
+
+    <main id="settingsMain">
+      <section class="panel">
+        <h2>会社情報</h2>
+        <p class="hint">AIの応答（案内文・折り返し不可時の営業時間外メッセージなど）に反映されます。</p>
+        <div class="field"><label>会社名</label><input id="companyName"></div>
+        <div class="field"><label>対応エリア</label><input id="serviceArea"></div>
+        <div class="save-row">
+          <button class="save" id="saveCompanyBtn">保存</button>
+          <span class="save-status hidden" id="companySaveStatus">保存しました</span>
+        </div>
+
+        <h3 class="sub">電話番号 <span class="hint" style="display:inline">用途ごとに複数登録できます。AIが状況に応じて案内します。</span></h3>
+        <div id="phoneList"></div>
+        <button class="secondary add-row" id="addPhoneBtn">+ 電話番号を追加</button>
+
+        <h3 class="sub">住所</h3>
+        <div id="addressList"></div>
+        <button class="secondary add-row" id="addAddressBtn">+ 住所を追加</button>
+      </section>
+
+      <section class="panel">
+        <h2>営業時間</h2>
+        <p class="hint">営業時間外に問い合わせがあった場合、AIは新規の対応を行わず終話します。</p>
+        <div id="hoursGrid"></div>
+        <div class="save-row">
+          <button class="save" id="saveHoursBtn">保存</button>
+          <span class="save-status hidden" id="hoursSaveStatus">保存しました</span>
+        </div>
+
+        <h3 class="sub">臨時休業日 <span class="hint" style="display:inline">メンテナンス日など、予定外の休業を個別に登録できます（曜日の設定より優先されます）</span></h3>
+        <div id="holidayList"></div>
+        <div class="holiday-add">
+          <input type="date" id="newHolidayDate">
+          <input type="text" id="newHolidayLabel" placeholder="例: システムメンテナンス">
+          <button class="secondary" id="addHolidayBtn">+ 追加</button>
+        </div>
+      </section>
+
+      <section class="panel">
+        <h2>追加ルール</h2>
+        <p class="hint">
+          AIの基本ルール（後戻りできない対応をしない、電話番号の言い回し等）はここでは変更できません。
+          ここに書いた内容は、基本ルールに<strong>追加</strong>する形でAIに伝えられます。
+        </p>
+        <div class="field">
+          <textarea id="additionalNotes" rows="4" placeholder="例: 今月は新規契約で梱包資材を1セット無料でお付けしています。"></textarea>
+        </div>
+        <div class="save-row">
+          <button class="save" id="saveNotesBtn">保存</button>
+          <span class="save-status hidden" id="notesSaveStatus">保存しました</span>
+        </div>
+      </section>
+
+      <section class="panel">
+        <h2>音声</h2>
+        <div class="field">
+          <label>AIの音声</label>
+          <select id="voiceSelect"></select>
+        </div>
+        <div class="save-row">
+          <button class="save" id="saveVoiceBtn">保存</button>
+          <span class="save-status hidden" id="voiceSaveStatus">保存しました</span>
+        </div>
+        <p class="hint" style="margin-top:14px">
+          営業時間外メッセージの音声ファイルは、営業時間や音声を変更した後に再生成が必要です
+          （自動更新はされません — システム障害時にこの音声自体が生成できないと困るため、事前に作成しておく方式です）。
+        </p>
+        <div class="save-row">
+          <button class="secondary" id="regenerateAudioBtn">🔊 営業時間外メッセージを再生成</button>
+          <span class="save-status hidden" id="audioSaveStatus">再生成しました</span>
+        </div>
+        <audio id="closedPreview" controls src="/closed.wav" style="margin-top:10px;width:100%"></audio>
+      </section>
+
+      <section class="panel">
+        <h2>FAQ管理 <span class="hint" style="display:inline">保存すると自動的に再学習されます</span></h2>
+        <div id="faqList"></div>
+        <button class="secondary" id="addFaqBtn">+ 新しいFAQを追加</button>
+      </section>
+    </main>
+  </div>
+
+  <script src="/settings.js"></script>
+</body>
+</html>

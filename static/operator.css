@@ -50,6 +50,44 @@ body {
 }
 #op-topbar a:hover { background: var(--line); color: var(--ink); }
 
+/* ---- hamburger menu ---- */
+.menu-toggle {
+  appearance: none; border: none; background: none; cursor: pointer;
+  font-size: 20px; line-height: 1; color: var(--ink);
+  padding: 6px 10px; border-radius: var(--radius);
+}
+.menu-toggle:hover { background: var(--line); }
+
+#menuBackdrop {
+  position: fixed; inset: 0; background: rgba(0, 0, 0, .28);
+  z-index: 40; opacity: 0; pointer-events: none;
+  transition: opacity .2s ease;
+}
+#menuBackdrop.open { opacity: 1; pointer-events: auto; }
+
+#sideMenu {
+  position: fixed; top: 0; right: 0; height: 100vh;
+  width: 33vw; min-width: 260px; max-width: 420px;
+  background: var(--bg); border-left: 1px solid var(--line-strong);
+  box-shadow: -6px 0 24px rgba(0, 0, 0, .15);
+  z-index: 50;
+  display: flex; flex-direction: column;
+  padding: 20px 16px;
+  transform: translateX(100%);
+  transition: transform .22s ease;
+}
+#sideMenu.open { transform: translateX(0); }
+
+.menu-item {
+  display: block; width: 100%; box-sizing: border-box;
+  text-decoration: none; text-align: left; cursor: pointer;
+  appearance: none; border: none; background: none;
+  color: var(--ink); font: inherit; font-weight: 600; font-size: 14px;
+  padding: 12px 14px; border-radius: var(--radius);
+}
+.menu-item:hover { background: var(--line); }
+.menu-spacer { flex: 1 1 auto; }
+
 /* ---- main layout: 50/50 split ---- */
 #op-main { flex: 1 1 auto; display: flex; min-height: 0; }
 

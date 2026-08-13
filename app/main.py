@@ -11,6 +11,7 @@ Endpoints:
 Static demo page served from static/ at the root.
 """
 
+import asyncio
 import os
 import time
 from contextlib import asynccontextmanager
@@ -21,7 +22,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from app import analytics, briefing, faq, ledger, pipeline, simulate, warmup
+from app import analytics, briefing, faq, ledger, pipeline, settings, simulate, warmup
 from app.llm import get_client
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -184,6 +185,114 @@ async def cancel_simulation_job(job_id: str):
 async def operator_page():
     """Serve the operator board at the clean /operator path (not /operator.html)."""
     return FileResponse(STATIC_DIR / "operator.html")
+
+
+@app.get("/settings")
+async def settings_page():
+    return FileResponse(STATIC_DIR / "settings.html")
+
+
+@app.get("/api/settings")
+async def get_settings():
+    return {
+        "settings": settings.get_all(),
+        "business_hours": settings.get_business_hours(),
+        "holidays": settings.list_holidays(),
+        "contacts": settings.list_contacts(),
+        "valid_voices": list(settings.VALID_VOICES),
+    }
+
+
+@app.put("/api/settings")
+async def update_settings(body: dict = Body(...)):
+    settings.set_many(body)
+    return {"settings": settings.get_all()}
+
+
+@app.put("/api/settings/hours")
+async def update_business_hours(body: dict = Body(...)):
+    settings.set_business_hours(body.get("hours") or [])
+    return {"business_hours": settings.get_business_hours()}
+
+
+@app.get("/api/settings/contacts")
+async def list_contacts(type: str | None = None):
+    return {"contacts": settings.list_contacts(type)}
+
+
+@app.post("/api/settings/contacts")
+async def create_contact(body: dict = Body(...)):
+    contact = settings.add_contact(body.get("type", ""), body.get("label", ""), body.get("value", ""))
+    if contact is None:
+        return Response(status_code=400, content="type must be 'phone' or 'address', label/value required")
+    return contact
+
+
+@app.put("/api/settings/contacts/{contact_id}")
+async def update_contact(contact_id: str, body: dict = Body(...)):
+    if not settings.update_contact(contact_id, body.get("label", ""), body.get("value", "")):
+        return Response(status_code=404, content="unknown contact")
+    return {"id": contact_id}
+
+
+@app.delete("/api/settings/contacts/{contact_id}")
+async def delete_contact(contact_id: str):
+    if not settings.delete_contact(contact_id):
+        return Response(status_code=404, content="unknown contact")
+    return {"id": contact_id}
+
+
+@app.get("/api/settings/holidays")
+async def list_holidays():
+    return {"holidays": settings.list_holidays()}
+
+
+@app.post("/api/settings/holidays")
+async def create_holiday(body: dict = Body(...)):
+    date = body.get("date", "")
+    if not date:
+        return Response(status_code=400, content="date is required")
+    settings.add_holiday(date, body.get("label", ""), body.get("is_closed", True))
+    return {"date": date}
+
+
+@app.delete("/api/settings/holidays/{date}")
+async def delete_holiday(date: str):
+    if not settings.delete_holiday(date):
+        return Response(status_code=404, content="unknown holiday date")
+    return {"date": date}
+
+
+@app.get("/api/settings/faq")
+async def list_faq():
+    return {"entries": faq.list_entries()}
+
+
+@app.post("/api/settings/faq")
+async def create_faq(body: dict = Body(...)):
+    return faq.add_entry(body.get("q", ""), body.get("a", ""), body.get("tags") or [])
+
+
+@app.put("/api/settings/faq/{entry_id}")
+async def update_faq(entry_id: str, body: dict = Body(...)):
+    if not faq.update_entry(entry_id, body.get("q", ""), body.get("a", ""), body.get("tags") or []):
+        return Response(status_code=404, content="unknown faq entry")
+    return {"id": entry_id}
+
+
+@app.delete("/api/settings/faq/{entry_id}")
+async def delete_faq(entry_id: str):
+    if not faq.delete_entry(entry_id):
+        return Response(status_code=404, content="unknown faq entry")
+    return {"id": entry_id}
+
+
+@app.post("/api/settings/audio/regenerate")
+async def regenerate_audio():
+    ok = await asyncio.to_thread(pipeline.regenerate_closed_audio)
+    if not ok:
+        return Response(status_code=502, content="TTS generation failed — closed.wav left unchanged")
+    return {"status": "ok"}
 
 
 @app.get("/api/operator/board")

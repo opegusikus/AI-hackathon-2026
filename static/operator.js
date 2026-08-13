@@ -259,9 +259,26 @@ async function pollHealth() {
   }
 }
 
+// ---- hamburger menu -------------------------------------------------------
+
+function openMenu() {
+  $("sideMenu").classList.add("open");
+  $("menuBackdrop").classList.add("open");
+}
+function closeMenu() {
+  $("sideMenu").classList.remove("open");
+  $("menuBackdrop").classList.remove("open");
+}
+function wireMenu() {
+  $("menuToggle")?.addEventListener("click", openMenu);
+  $("menuBackdrop")?.addEventListener("click", closeMenu);
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeMenu(); });
+}
+
 // ---- init -----------------------------------------------------------------
 
 wireTabs();
+wireMenu();
 loadBoard();
 pollTimer = setInterval(loadBoard, 12000);
 pollHealth();

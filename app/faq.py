@@ -1,8 +1,14 @@
 """
 FAQ retrieval (RAG). Embeds every FAQ question once at startup via
 text-embedding-3-small (through the call_llm wrapper, so the cost is ledgered),
-caches the vectors to disk keyed by a hash of the YAML, and does cosine search
-per turn.
+caches the vectors to disk keyed by a hash of the entries, and does cosine
+search per turn.
+
+The FAQ list itself lives in the `faq_entries` DB table (editable via the
+settings page — see list_entries()/add_entry()/update_entry()/delete_entry()
+below), migrated in once from data/faq_ja.yaml the first time that table is
+empty. The YAML is a one-time seed only after that, not a second source of
+truth — editing it post-migration has no effect.
 
 If the best match is below FAQ_THRESHOLD we return NO context, so the pipeline
 escalates to a human instead of letting the reply model guess. Refusing to
@@ -12,10 +18,12 @@ guess is a feature (criterion #7), not a gap.
 import hashlib
 import json
 import math
+import uuid
 from pathlib import Path
 
 import yaml
 
+from app import ledger
 from app.llm import call_llm
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -34,6 +42,60 @@ def _load_yaml() -> list[dict]:
         return yaml.safe_load(f)
 
 
+def _row_to_entry(r) -> dict:
+    return {"id": r["id"], "q": r["q"], "a": r["a"], "tags": json.loads(r["tags"] or "[]")}
+
+
+def list_entries() -> list[dict]:
+    with ledger._connect() as con:
+        rows = con.execute("SELECT id, q, a, tags FROM faq_entries ORDER BY rowid").fetchall()
+    return [_row_to_entry(r) for r in rows]
+
+
+def _migrate_yaml_if_empty() -> None:
+    with ledger._connect() as con:
+        n = con.execute("SELECT COUNT(*) AS n FROM faq_entries").fetchone()["n"]
+        if n > 0:
+            return
+        for e in _load_yaml():
+            con.execute(
+                "INSERT INTO faq_entries (id, q, a, tags) VALUES (?, ?, ?, ?)",
+                (str(e["id"]), e["q"], e["a"], json.dumps(e.get("tags", []), ensure_ascii=False)),
+            )
+
+
+def add_entry(q: str, a: str, tags: list | None = None, client=None) -> dict:
+    entry_id = str(uuid.uuid4())
+    with ledger._connect() as con:
+        con.execute(
+            "INSERT INTO faq_entries (id, q, a, tags) VALUES (?, ?, ?, ?)",
+            (entry_id, q, a, json.dumps(tags or [], ensure_ascii=False)),
+        )
+    init(client=client)  # re-embed so search() reflects this immediately
+    return {"id": entry_id, "q": q, "a": a, "tags": tags or []}
+
+
+def update_entry(entry_id: str, q: str, a: str, tags: list | None = None, client=None) -> bool:
+    with ledger._connect() as con:
+        cur = con.execute(
+            "UPDATE faq_entries SET q = ?, a = ?, tags = ? WHERE id = ?",
+            (q, a, json.dumps(tags or [], ensure_ascii=False), entry_id),
+        )
+        if cur.rowcount == 0:
+            return False
+    init(client=client)
+    return True
+
+
+def delete_entry(entry_id: str, client=None) -> bool:
+    with ledger._connect() as con:
+        cur = con.execute("DELETE FROM faq_entries WHERE id = ?", (entry_id,))
+        if cur.rowcount == 0:
+            return False
+    init(client=client)
+    return True
+
+
 def _hash(entries: list[dict]) -> str:
     """Hash the model + every (id, q) so re-embedding happens only when the
     questions or the model change."""
@@ -45,10 +107,12 @@ def _hash(entries: list[dict]) -> str:
 
 
 def init(client=None) -> int:
-    """Load the FAQ and its embeddings (from cache when unchanged). Returns the
-    number of entries. Call once at startup."""
+    """Load the FAQ and its embeddings (from cache when unchanged). Returns
+    the number of entries. Called once at startup, and again after any
+    add/update/delete so search() never serves stale results."""
     global _ENTRIES, _VECTORS
-    _ENTRIES = _load_yaml()
+    _migrate_yaml_if_empty()
+    _ENTRIES = list_entries()
     digest = _hash(_ENTRIES)
 
     if CACHE_PATH.exists():
