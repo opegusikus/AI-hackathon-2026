@@ -1,0 +1,10 @@
+.venv
+.git
+__pycache__
+*.pyc
+scratch
+tests
+tsunagi.db
+.env
+static/announcements
+static/voice_tmp

@@ -1,0 +1,19 @@
+# One customer = one copy of this stack (Path 1: isolated deployment per
+# customer, see DEPLOY.md). To stand up another customer, copy this file
+# (e.g. docker-compose.customer-b.yml) and change: the project directory
+# (so ./data doesn't collide), the host port, and point that customer's env
+# file at it. Run with: docker compose -f docker-compose.customer-x.yml
+# --env-file customer-x.env up -d
+services:
+  tsunagi:
+    build: .
+    restart: unless-stopped
+    ports:
+      - "${HOST_PORT:-8000}:8000"
+    env_file:
+      - .env
+    volumes:
+      # Durable, customer-specific state — survives image rebuilds/recreates.
+      - ./data/tsunagi.db:/app/tsunagi.db
+      - ./data/announcements:/app/static/announcements
+      - ./data/closed.wav:/app/static/closed.wav
