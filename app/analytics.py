@@ -9,7 +9,7 @@ _PER_CALL = """
 SELECT id, turn_count, outcome,
        ROUND(total_cost_usd, 6)         AS usd,
        ROUND(total_cost_usd * ?, 2)     AS jpy
-FROM calls ORDER BY started_at DESC LIMIT 20
+FROM calls {where} ORDER BY started_at DESC LIMIT 20
 """
 
 _BY_STAGE = """
@@ -17,7 +17,7 @@ SELECT stage, served_model, COUNT(*) AS calls,
        SUM(prompt_tokens) AS in_tok, SUM(completion_tokens) AS out_tok,
        ROUND(SUM(cost_usd), 6) AS usd,
        ROUND(AVG(latency_ms))  AS avg_ms
-FROM llm_calls WHERE stage NOT IN ('warmup', 'sim_customer')
+FROM llm_calls WHERE stage NOT IN ('warmup', 'sim_customer') {and_range}
 GROUP BY stage, served_model ORDER BY usd DESC
 """
 
@@ -26,13 +26,13 @@ SELECT stage, served_model,
        SUM(reasoning_tokens)  AS reasoning,
        SUM(completion_tokens) AS total_out,
        ROUND(100.0 * SUM(reasoning_tokens) / NULLIF(SUM(completion_tokens), 0), 1) AS pct
-FROM llm_calls WHERE stage NOT IN ('warmup', 'sim_customer')
+FROM llm_calls WHERE stage NOT IN ('warmup', 'sim_customer') {and_range}
 GROUP BY stage, served_model ORDER BY reasoning DESC
 """
 
 _TOTALS = """
 SELECT COUNT(*) AS calls, COALESCE(SUM(total_cost_usd), 0) AS usd
-FROM calls
+FROM calls {where}
 """
 
 
@@ -152,12 +152,41 @@ def operator_board() -> dict:
     return board
 
 
-def stats() -> dict:
+def _range_bounds(col: str, start: str | None, end: str | None) -> tuple[list[str], list[str]]:
+    """Build `col >= ?` / `col <= ?` conditions for an optional YYYY-MM-DD
+    date range. Stored timestamps are UTC ISO8601 (see ledger._utcnow()); the
+    picked dates are treated as UTC boundaries directly rather than
+    converted from the browser's local timezone, which is an accepted
+    simplification for this single-timezone demo."""
+    conds, params = [], []
+    if start:
+        conds.append(f"{col} >= ?")
+        params.append(f"{start}T00:00:00")
+    if end:
+        conds.append(f"{col} <= ?")
+        params.append(f"{end}T23:59:59.999999")
+    return conds, params
+
+
+def stats(start: str | None = None, end: str | None = None) -> dict:
+    call_conds, call_params = _range_bounds("started_at", start, end)
+    llm_conds, llm_params = _range_bounds("created_at", start, end)
+    where_calls = ("WHERE " + " AND ".join(call_conds)) if call_conds else ""
+    and_llm = (" AND " + " AND ".join(llm_conds)) if llm_conds else ""
+
     with ledger._connect() as con:
-        per_call = [dict(r) for r in con.execute(_PER_CALL, (ledger.JPY_RATE,)).fetchall()]
-        by_stage = [dict(r) for r in con.execute(_BY_STAGE).fetchall()]
-        reasoning = [dict(r) for r in con.execute(_REASONING_WASTE).fetchall()]
-        totals = dict(con.execute(_TOTALS).fetchone())
+        per_call = [
+            dict(r) for r in con.execute(
+                _PER_CALL.format(where=where_calls), (ledger.JPY_RATE, *call_params)
+            ).fetchall()
+        ]
+        by_stage = [
+            dict(r) for r in con.execute(_BY_STAGE.format(and_range=and_llm), llm_params).fetchall()
+        ]
+        reasoning = [
+            dict(r) for r in con.execute(_REASONING_WASTE.format(and_range=and_llm), llm_params).fetchall()
+        ]
+        totals = dict(con.execute(_TOTALS.format(where=where_calls), call_params).fetchone())
     totals["jpy"] = round((totals["usd"] or 0.0) * ledger.JPY_RATE, 2)
     return {
         "totals": totals,
@@ -165,4 +194,5 @@ def stats() -> dict:
         "by_stage": by_stage,
         "reasoning_waste": reasoning,
         "jpy_rate": ledger.JPY_RATE,
+        "range": {"start": start, "end": end},
     }

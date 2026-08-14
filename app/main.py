@@ -441,8 +441,9 @@ async def set_call_status(call_id: str, body: dict = Body(...)):
 
 
 @app.get("/api/stats", dependencies=[Depends(auth.require_auth)])
-async def get_stats():
-    return analytics.stats()
+async def get_stats(start: str | None = None, end: str | None = None):
+    """start/end are YYYY-MM-DD; both optional, unset = all-time."""
+    return analytics.stats(start, end)
 
 
 @app.get("/api/calls", dependencies=[Depends(auth.require_auth)])

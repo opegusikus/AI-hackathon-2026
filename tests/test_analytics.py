@@ -79,3 +79,65 @@ def test_counts_real_stage_errors_alongside_ignored_ones(db):
     _insert_llm_call(minutes_ago=1, error="warmup noise", stage="warmup")
     _insert_llm_call(minutes_ago=1, error="a real transcribe failure", stage="transcribe")
     assert analytics.recent_error_count(minutes=5) == 1
+
+
+# --- stats() date-range filtering ---------------------------------------------
+
+def _insert_call(call_id: str, started_at: str, cost_usd: float = 1.0):
+    with ledger._connect() as con:
+        con.execute(
+            """INSERT INTO calls (id, started_at, channel, turn_count, total_cost_usd)
+               VALUES (?, ?, 'browser', 1, ?)""",
+            (call_id, started_at, cost_usd),
+        )
+        con.execute(
+            """INSERT INTO llm_calls (call_id, stage, requested_model, cost_usd, created_at)
+               VALUES (?, 'reply', 'google/gemini-2.5-flash-lite', ?, ?)""",
+            (call_id, cost_usd, started_at),
+        )
+
+
+def test_stats_with_no_range_includes_everything(db):
+    _insert_call("old", "2026-01-01T10:00:00+00:00")
+    _insert_call("new", "2026-06-01T10:00:00+00:00")
+    result = analytics.stats()
+    assert result["totals"]["calls"] == 2
+    assert result["range"] == {"start": None, "end": None}
+
+
+def test_stats_start_bound_excludes_earlier_calls(db):
+    _insert_call("old", "2026-01-01T10:00:00+00:00")
+    _insert_call("new", "2026-06-01T10:00:00+00:00")
+    result = analytics.stats(start="2026-03-01")
+    assert result["totals"]["calls"] == 1
+    assert [c["id"] for c in result["per_call"]] == ["new"]
+
+
+def test_stats_end_bound_excludes_later_calls(db):
+    _insert_call("old", "2026-01-01T10:00:00+00:00")
+    _insert_call("new", "2026-06-01T10:00:00+00:00")
+    result = analytics.stats(end="2026-03-01")
+    assert result["totals"]["calls"] == 1
+    assert [c["id"] for c in result["per_call"]] == ["old"]
+
+
+def test_stats_range_includes_the_boundary_day(db):
+    _insert_call("boundary", "2026-03-01T23:00:00+00:00")
+    result = analytics.stats(start="2026-03-01", end="2026-03-01")
+    assert result["totals"]["calls"] == 1
+
+
+def test_stats_range_with_no_matching_calls_is_empty_not_an_error(db):
+    _insert_call("only", "2026-06-01T10:00:00+00:00")
+    result = analytics.stats(start="2020-01-01", end="2020-01-02")
+    assert result["totals"]["calls"] == 0
+    assert result["per_call"] == []
+    assert result["by_stage"] == []
+
+
+def test_stats_range_also_filters_by_stage_breakdown(db):
+    _insert_call("old", "2026-01-01T10:00:00+00:00")
+    _insert_call("new", "2026-06-01T10:00:00+00:00")
+    result = analytics.stats(start="2026-03-01")
+    assert len(result["by_stage"]) == 1
+    assert result["by_stage"][0]["calls"] == 1

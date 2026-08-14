@@ -72,9 +72,19 @@ function renderPerCall(rows) {
     </tr>`).join("") || `<tr><td colspan="5" class="dim">データなし</td></tr>`;
 }
 
+function statsUrl() {
+  const start = $("rangeStart").value;
+  const end = $("rangeEnd").value;
+  const params = new URLSearchParams();
+  if (start) params.set("start", start);
+  if (end) params.set("end", end);
+  const qs = params.toString();
+  return qs ? `/api/stats?${qs}` : "/api/stats";
+}
+
 async function load() {
   try {
-    const r = await fetch("/api/stats");
+    const r = await fetch(statsUrl());
     if (!r.ok) throw new Error("HTTP " + r.status);
     const d = await r.json();
     renderKpis(d);
@@ -88,6 +98,15 @@ async function load() {
     $("banner").classList.remove("hidden");
   }
 }
+
+$("rangeStart").addEventListener("change", load);
+$("rangeEnd").addEventListener("change", load);
+$("rangeApply").addEventListener("click", load);
+$("rangeReset").addEventListener("click", () => {
+  $("rangeStart").value = "";
+  $("rangeEnd").value = "";
+  load();
+});
 
 load();
 setInterval(load, REFRESH_MS);

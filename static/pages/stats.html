@@ -22,6 +22,16 @@
 
     <div id="banner" class="hidden"></div>
 
+    <div class="stats-filter">
+      <label class="mono">期間
+        <input type="date" id="rangeStart">
+      </label>
+      <span class="mono">〜</span>
+      <input type="date" id="rangeEnd">
+      <button id="rangeApply" class="btn-small" type="button">適用</button>
+      <button id="rangeReset" class="link-button" type="button">全期間</button>
+    </div>
+
     <section class="kpi-row">
       <div class="kpi"><div class="kpi-num" id="kpiCalls">–</div><label>通話数</label></div>
       <div class="kpi"><div class="kpi-num yen" id="kpiYen">¥–</div><label>累計コスト</label></div>
