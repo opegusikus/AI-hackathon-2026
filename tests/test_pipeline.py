@@ -9,10 +9,14 @@ re-asking for slots already collected.
 
 from app.pipeline import (
     END_CALL_MESSAGE,
+    HANDOFF_CLOSING_MESSAGE,
     NAME_FALLBACK_QUESTION,
+    CONFIDENCE_THRESHOLD,
     _ensure_name_ask,
     _escalation_note,
     _extract_json,
+    _is_new_question,
+    _missing_slots,
     init_state,
     peek_state,
 )
@@ -194,3 +198,67 @@ def test_end_call_message_does_not_ask_for_name_or_phone():
 
 def test_end_call_message_is_not_a_question():
     assert "?" not in END_CALL_MESSAGE and "？" not in END_CALL_MESSAGE
+
+
+# --- _missing_slots() ---------------------------------------------------------
+# Extracted from _escalation_note() so process_turn() can reuse the exact same
+# "is the handoff ready?" check the prompt itself is built from.
+
+def test_missing_slots_empty_state_needs_name_and_phone():
+    missing = _missing_slots({"slots": {}}, intent="other")
+    assert NAME in missing and PHONE in missing
+    assert DATE not in missing
+
+
+def test_missing_slots_reschedule_also_needs_date():
+    missing = _missing_slots({"slots": {}}, intent="reschedule")
+    assert DATE in missing
+
+
+def test_missing_slots_non_reschedule_never_needs_date():
+    missing = _missing_slots({"slots": {"name": "田中", "phone": "090-1234-5678"}}, intent="other")
+    assert missing == []
+
+
+def test_missing_slots_all_collected_is_empty():
+    slots = {"name": "田中", "phone": "090-1234-5678", "date": "来週火曜"}
+    assert _missing_slots({"slots": slots}, intent="reschedule") == []
+
+
+def test_missing_slots_partial_reschedule():
+    slots = {"name": "田中", "phone": "090-1234-5678"}
+    assert _missing_slots({"slots": slots}, intent="reschedule") == [DATE]
+
+
+# --- _is_new_question() -------------------------------------------------------
+# Used only once a hand-off has already been offered: does this turn's
+# classification look like a genuine new question, or is the caller just
+# confirming they're done (in which case the call should close out)?
+
+def test_confident_faq_intent_is_a_new_question():
+    assert _is_new_question("faq_pricing", CONFIDENCE_THRESHOLD, blocked=False) is True
+
+
+def test_low_confidence_faq_intent_is_not_a_new_question():
+    assert _is_new_question("faq_pricing", CONFIDENCE_THRESHOLD - 0.01, blocked=False) is False
+
+
+def test_other_intent_is_not_a_new_question_even_at_high_confidence():
+    # "other" covers unclear/vague/acknowledgement-only replies ("はい",
+    # "待ちます", "了解しました") — none of those are a new question.
+    assert _is_new_question("other", 1.0, blocked=False) is False
+
+
+def test_blocked_is_never_a_new_question():
+    assert _is_new_question("faq_pricing", 1.0, blocked=True) is False
+
+
+# --- HANDOFF_CLOSING_MESSAGE ---------------------------------------------------
+
+def test_handoff_closing_message_does_not_ask_for_name_or_phone():
+    assert "名前" not in HANDOFF_CLOSING_MESSAGE
+    assert "電話番号" not in HANDOFF_CLOSING_MESSAGE
+
+
+def test_handoff_closing_message_is_not_a_question():
+    assert "?" not in HANDOFF_CLOSING_MESSAGE and "？" not in HANDOFF_CLOSING_MESSAGE

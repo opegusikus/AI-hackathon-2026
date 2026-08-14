@@ -26,7 +26,7 @@ const NOISE_MARGIN = 3.0;       // speech threshold = noiseFloor * this
 const SILENCE_MARGIN = 1.6;     // silence threshold = noiseFloor * this
 const MIN_SPEECH_RMS = 0.012;   // absolute floor so silence never triggers
 const SPEECH_START_MS = 200;    // sustained energy to open an utterance
-const END_SILENCE_MS = 900;     // trailing silence that ends an utterance
+const END_SILENCE_MS = 1300;    // trailing silence that ends an utterance
 const END_KEEP_MS = 300;        // trailing silence retained (rest is trimmed)
 const PRE_ROLL_MS = 400;        // audio kept before onset (avoid clipping)
 const MIN_UTTERANCE_MS = 350;   // ignore shorter blips
@@ -63,7 +63,7 @@ const state = {
   noiseFloor: 0, speechThr: MIN_SPEECH_RMS, silenceThr: MIN_SPEECH_RMS * 0.5,
   voicedMs: 0, silenceMs: 0,
   preroll: [], prerollSamples: 0,
-  noInputTimer: null, repromptCount: 0,
+  noInputTimer: null, repromptCount: 0, handoffOffered: false,
   // speech captured while busy (server round-trip, before the reply plays) —
   // otherwise silently dropped by the vadFrame() early-return below.
   interject: [], interjectMs: 0, interjectArmed: false,
@@ -134,6 +134,7 @@ async function startCall() {
   if (state.ended) return;
   state.callActive = true;
   state.repromptCount = 0;
+  state.handoffOffered = false;
   await playAnnouncementQueue("pre_listen");
   if (state.ended) return;
   if (isHF()) {
@@ -364,6 +365,16 @@ function cancelNoInputTimer() {
 }
 async function onNoInput() {
   if (!state.callActive || state.ended || state.vadState !== "listening") return;
+  if (state.handoffOffered) {
+    // The AI already explicitly asked "anything else? you can wait on the
+    // line or hang up, we'll call back either way" — silence here is
+    // itself a valid answer, not a reason to loop "are you still there?"
+    // reprompts. The escalation ticket is already complete, so no extra
+    // server round-trip is needed — just close out.
+    showOutcomeAlert(true);
+    await endCall();
+    return;
+  }
   state.repromptCount += 1;
   if (state.repromptCount > MAX_REPROMPTS) { await endCall(); return; }
   state.agentPlaying = true;
@@ -481,12 +492,32 @@ async function renderTurn(d) {
 
   if (d.ended) {
     // Budget cap / outside business hours / caller explicitly asked to end
-    // the call. Previously this just froze the UI without ever calling
-    // /api/call/{id}/end — the briefing/outcome never got generated and the
-    // call silently never showed up in the operator board or /calls.html.
-    // endCall() does the full, correct close-out (briefing, outcome,
-    // closing announcement queue), same as the manual 終了 button.
+    // the call / handed off to a human (see awaiting_operator). Previously
+    // this just froze the UI without ever calling /api/call/{id}/end — the
+    // briefing/outcome never got generated and the call silently never
+    // showed up in the operator board or /calls.html. endCall() does the
+    // full, correct close-out (briefing, outcome, closing announcement
+    // queue), same as the manual 終了 button.
+    showOutcomeAlert(d.awaiting_operator);
     await endCall();
+  } else {
+    // Set once escalation info is complete and the AI has explicitly asked
+    // "anything else? you can wait or hang up, we'll call back either way"
+    // — lets onNoInput() skip the normal reprompt loop afterward, since
+    // silence at that point is itself a valid answer, not a reason to keep
+    // asking "are you still there?".
+    state.handoffOffered = !!d.offering_handoff;
+  }
+}
+
+function showOutcomeAlert(awaitingOperator) {
+  if (awaitingOperator) {
+    showNotice(
+      "担当者にお繋ぎしております。折り返しご連絡いたしますので、このままお待ちいただくか、お電話をお切りください。",
+      "info",
+    );
+  } else {
+    showNotice("通話を終了しました。ご利用ありがとうございました。", "success");
   }
 }
 
@@ -622,7 +653,14 @@ function setStatus(kind, text) {
   els.status.className = "status-" + kind;
   els.status.textContent = text;
 }
-function showError(msg) { els.banner.textContent = "⚠ " + msg; els.banner.classList.remove("hidden"); }
+// "error" is the base #banner look (unqualified) — only info/success get a modifier class.
+const NOTICE_PREFIX = { error: "⚠ ", info: "ℹ ", success: "✅ " };
+function showNotice(msg, kind = "error") {
+  els.banner.textContent = (NOTICE_PREFIX[kind] || "") + msg;
+  els.banner.classList.remove("hidden", "banner-info", "banner-success");
+  if (kind !== "error") els.banner.classList.add("banner-" + kind);
+}
+function showError(msg) { showNotice(msg, "error"); }
 function clearError() { els.banner.classList.add("hidden"); }
 function escapeHtml(s) {
   return String(s == null ? "" : s).replace(/[&<>"']/g, (c) =>

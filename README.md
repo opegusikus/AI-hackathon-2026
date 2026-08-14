@@ -29,7 +29,7 @@ flowchart LR
     Caller[["📞 お客様 (ブラウザのマイク)"]] -->|WAV| API[FastAPI /api/turn]
     API --> ASR
     subgraph Pipeline["パイプライン"]
-      ASR["transcribe · intent<br/>gemini-2.5-flash · flash-lite"] --> GUARD["guard<br/>qwen3.7-flash · 推論オフ"]
+      ASR["transcribe · intent<br/>gemini-2.5-flash · flash-lite"] --> GUARD["guard<br/>qwen3.7-flash · 推論最小"]
       GUARD -->|BLOCK| REFUSE["定型のお断り<br/>(replyを省略 — より安価)"]
       GUARD -->|ALLOW| RET["retrieve<br/>text-embedding-3-small"]
       RET -->|コサイン類似度 ≥ 0.85| DIRECT["FAQ回答<br/>(LLM不使用, $0)"]
@@ -43,21 +43,23 @@ flowchart LR
     API -->|通話終了時| BRIEF["briefing<br/>claude-sonnet-5 → 引き継ぎカード"]
     ASR -.毎回.-> LEDGER[("SQLite コスト台帳")]
     GUARD -.-> LEDGER
+    RET -.-> LEDGER
     REPLY -.-> LEDGER
     TTS -.-> LEDGER
+    BRIEF -.-> LEDGER
 ```
 
 | 段階 | モデル | この階層を選ぶ理由 |
 |---|---|---|
 | `transcribe` | `google/gemini-2.5-flash` | 音声→忠実な文字起こし。実際の声で正確(flash-liteは聞き間違える。専用STTはOrcaRouterに無し) |
 | `intent` | `google/gemini-2.5-flash-lite` | テキストから意図+スロットを分類。安価・音声不要・メニューバイアス無し |
-| `guard` | `qwen/qwen3.7-flash`(推論オフ) | インジェクション検査。BLOCK時はreplyを省略 → 回答より安い |
+| `guard` | `qwen/qwen3.7-flash`(`reasoning_effort="minimal"`) | インジェクション検査。BLOCK時はreplyを省略 → 回答より安い |
 | `retrieve` | `openai/text-embedding-3-small` | コサイン類似度でFAQ照合。ほぼ無料 |
 | `reply` | `google/gemini-2.5-flash-lite` | 丁寧な敬語の応答、推論の無駄なし(高確度FAQは省略) |
 | `tts` | `openai/gpt-4o-mini-tts` | 音声出力(Gemini TTSはOrcaRouter経由で利用不可) |
 | `briefing` | `anthropic/claude-sonnet-5` | 通話ごとに1回 — 品質が効く箇所に。引き継ぎカード生成 |
 
-フェイルオーバー: reply段階は `google/gemini-3.6-flash` で一度だけ再試行します。
+フェイルオーバー: reply段階は`google/gemini-3.6-flash`で、transcribe段階は`google/gemini-2.5-flash-lite`で、それぞれ一度だけ再試行します。
 
 ## 実測コスト
 
@@ -72,7 +74,7 @@ flowchart LR
 **65%削減(2.9倍安い)、推論トークン 8,034 → 2,465** — 同じ10発話で。autoは全段階
 (文字起こしも含む)を大きな推論モデルに振り分けますが、明示的な階層化は「聞き取り」
 という肝心な所だけ精度に投資し(gemini-2.5-flashの文字起こし)、他は安価に保ちます
-(FAQ直接応答・推論オフのguard)。(単一ターンあたり。実際の通話ではターン数と
+(FAQ直接応答・推論最小のguard)。(単一ターンあたり。実際の通話ではターン数と
 `claude-sonnet-5` の引き継ぎ生成1回が加わります。)
 
 同じ3分間で、1通話あたり約¥8 対 オペレーター人件費 約¥100 — つなぎは人員ではなく

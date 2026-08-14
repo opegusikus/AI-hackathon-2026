@@ -104,6 +104,21 @@ END_CALL_MESSAGE = (
     "承知いたしました。本日はお電話いただきありがとうございました。失礼いたします。"
 )
 
+# Spoken to close out a call after the AI has already explicitly offered the
+# caller a choice (stay on the line / hang up now — see _escalation_note()'s
+# `not need` branch) and the caller's next turn doesn't read as a new
+# question (see process_turn()'s `handoff_offered` handling). Fixed, NOT
+# LLM-generated, for the same reason as END_CALL_MESSAGE/CLOSED_MESSAGE/
+# BUDGET_CLOSING — this is the actual exit point for that flow, so it can't
+# be left to a model that might keep the conversation going instead. Used
+# whether the caller said "wait" or "hang up" or just went quiet — in this
+# demo (no live operator transfer) both read the same: the AI's part is
+# done and a human will follow up.
+HANDOFF_CLOSING_MESSAGE = (
+    "かしこまりました。担当者より折り返しご連絡いたします。"
+    "本日はお電話いただきありがとうございました。"
+)
+
 # Safety-critical rules — NOT settings-editable. These exist because of real
 # bugs found on real calls this project: the phone-ownership wording mix-up,
 # repeated multi-turn slogs, and the irreversible-action guarantee that is
@@ -180,6 +195,7 @@ def init_state(call_id: str) -> dict:
         "intent": None,
         "slots": {"name": None, "phone": None, "date": None},
         "resolved": False,
+        "handoff_offered": False,
         "consecutive_failures": 0,
     }
     return _STATE[call_id]
@@ -210,6 +226,18 @@ def should_escalate(intent: str, confidence: float, has_faq_context: bool) -> bo
     )
 
 
+def _is_new_question(intent: str, confidence: float, blocked: bool) -> bool:
+    """Used only once state["handoff_offered"] is already True (see
+    process_turn()): does this turn's classification look like the caller
+    is asking something new, as opposed to confirming they're done (an
+    explicit "wants_to_end", a vague/low-confidence reply, a bare
+    acknowledgement like "はい"/"待ちます"/"了解しました") — all of which read
+    the same at that point: close the call out. Deliberately reuses the
+    classify() output already computed every turn rather than adding a new
+    field/context to that (cheap, unbiased) stage."""
+    return not blocked and intent != "other" and confidence >= CONFIDENCE_THRESHOLD
+
+
 def _format_traces(traces: list[dict]) -> list[dict]:
     return [
         {"stage": t["stage"], "model": t["requested_model"],
@@ -220,7 +248,8 @@ def _format_traces(traces: list[dict]) -> list[dict]:
 
 def _turn_response(call_id, turn_index, transcript, intent, reply_text,
                    reply_audio_b64, escalated, traces, *, blocked=False,
-                   ended=False, budget_reason=None) -> dict:
+                   ended=False, budget_reason=None, awaiting_operator=False,
+                   offering_handoff=False) -> dict:
     resp = {
         "call_id": call_id,
         "turn_index": turn_index,
@@ -231,6 +260,16 @@ def _turn_response(call_id, turn_index, transcript, intent, reply_text,
         "escalated": escalated,
         "blocked": blocked,
         "ended": ended,
+        # True when `ended` is because the AI handed off to a human (an
+        # operator will follow up) rather than the caller just saying
+        # goodbye — lets the frontend show the right alert. See
+        # process_turn()'s handoff_offered handling below.
+        "awaiting_operator": awaiting_operator,
+        # True on the turn where the AI explicitly asks "anything else? you
+        # can wait or hang up, we'll call back either way" — lets the
+        # frontend skip the normal no-input reprompt loop afterward, since
+        # silence at that point is itself a valid answer.
+        "offering_handoff": offering_handoff,
         "trace": _format_traces(traces),
         "turn_cost_usd": round(sum(t["cost_usd"] for t in traces), 6),
         "call_cost_usd": round(ledger.recompute_call_totals(call_id), 6),
@@ -238,6 +277,21 @@ def _turn_response(call_id, turn_index, transcript, intent, reply_text,
     if budget_reason:
         resp["budget_reason"] = budget_reason
     return resp
+
+
+def _missing_slots(state: dict, intent: str) -> list[str]:
+    """Which required handoff fields (name / phone / reschedule date) are
+    still unfilled. Pure + reusable so both the prompt below and
+    process_turn()'s handoff-offer decision share one source of truth."""
+    slots = state.get("slots", {}) or {}
+    need = []
+    if not slots.get("name"):
+        need.append("お名前")
+    if not slots.get("phone"):
+        need.append("お客様のお電話番号")
+    if intent == "reschedule" and not slots.get("date"):
+        need.append("ご希望の新しい日程")
+    return need
 
 
 def _escalation_note(state: dict, intent: str) -> str:
@@ -251,22 +305,19 @@ def _escalation_note(state: dict, intent: str) -> str:
     phrasing made the model tick items off as soon as it had asked once, so it
     thanked callers for information they never actually gave.
     """
-    slots = state.get("slots", {}) or {}
-    need = []
-    if not slots.get("name"):
-        need.append("お名前")
-    if not slots.get("phone"):
-        need.append("お客様のお電話番号")
-    if intent == "reschedule" and not slots.get("date"):
-        need.append("ご希望の新しい日程")
+    need = _missing_slots(state, intent)
 
     if not need:
         return (
             "\n必要な情報はすべて取得済みです。同じ項目を二度尋ねないでください。"
-            "担当者より折り返しご連絡する旨を簡潔にお伝えし、"
-            "他にご不明点がないか一言確認してください。"
+            "担当者より折り返しご連絡する旨を簡潔にお伝えした上で、"
+            "他にご質問がないかを尋ねてください。"
+            "その際、質問がなければ、このままお電話でお待ちいただいても、"
+            "一旦お電話をお切りいただいても構わない旨(いずれの場合も後ほど"
+            "担当者より折り返しご連絡する旨)を必ずお伝えください。"
         )
 
+    slots = state.get("slots", {}) or {}
     got = [k for k in ("name", "phone", "date") if slots.get(k)]
     first_time = not got
     base = (
@@ -313,6 +364,29 @@ def _ensure_name_ask(state: dict, reply_text: str, escalated: bool, blocked: boo
     if "名前" in reply_text:   # the model already asked this turn
         return reply_text
     return reply_text.rstrip("。") + "。" + NAME_FALLBACK_QUESTION
+
+
+# Same deterministic-safety-net pattern as NAME_FALLBACK_QUESTION above, for
+# the same reason: on a real run of this exact flow, the offer reply came
+# back as "ありがとうございます。担当者より、改めてご連絡させていただきます。
+# 他に何かご質問はございますでしょうか。" — thanks + "anything else?", but the
+# actual "you can wait on the line or hang up, we'll call back either way"
+# instruction got squeezed out by the same 60-char reply cap. Without that
+# instruction actually being spoken, the caller is back to not knowing what
+# to do next — the exact complaint this whole change exists to fix — so it
+# can't be left to the model to reliably include.
+HANDOFF_OFFER_FALLBACK = (
+    "このままお電話でお待ちいただいても、一旦お切りいただいても、"
+    "後ほど担当者より折り返しご連絡いたします。"
+)
+
+
+def _ensure_handoff_offer(reply_text: str, offering_handoff: bool) -> str:
+    if not offering_handoff:
+        return reply_text
+    if "お待ち" in reply_text and ("切" in reply_text or "折り返し" in reply_text):
+        return reply_text   # the model already covered it this turn
+    return reply_text.rstrip("。") + "。" + HANDOFF_OFFER_FALLBACK
 
 
 def _direct_reply_trace() -> dict:
@@ -570,7 +644,8 @@ async def process_turn(call_id: str, audio_bytes: bytes, audio_format: str = "wa
             state["turn_index"] = turn_index + 1
             return _turn_response(call_id, turn_index, "", "budget", reply_text,
                                   reply_audio_b64, True, traces,
-                                  ended=True, budget_reason=reason)
+                                  ended=True, budget_reason=reason,
+                                  awaiting_operator=True)
 
         audio_b64 = base64.b64encode(audio_bytes).decode("ascii")
 
@@ -614,6 +689,20 @@ async def process_turn(call_id: str, audio_bytes: bytes, audio_format: str = "wa
         # goodbye.
         wants_to_end = bool(asr.get("wants_to_end")) and not blocked
 
+        # Was the caller already explicitly offered "anything else? you can
+        # wait on the line or hang up, we'll call back either way" on a
+        # previous turn (see the `offering_handoff` branch below)? If so and
+        # this turn doesn't look like a new question, close the call out now
+        # instead of looping — see _is_new_question().
+        handoff_offered_before = bool(state.get("handoff_offered"))
+        handoff_closing = (
+            handoff_offered_before
+            and not blocked
+            and not wants_to_end
+            and not _is_new_question(intent, confidence, blocked)
+        )
+        offering_handoff = False
+
         if blocked:
             # Skip retrieve + reply entirely — the blocked path is cheaper than the
             # normal path (ties #7 to #6) and gives no injection surface.
@@ -628,7 +717,20 @@ async def process_turn(call_id: str, audio_bytes: bytes, audio_format: str = "wa
             intent = "end_requested"
             reply_text = END_CALL_MESSAGE
             escalated = True
+        elif handoff_closing:
+            # Caller isn't asking anything new after being offered the
+            # choice to wait or hang up — whichever they picked (or said
+            # nothing at all), this demo treats it the same: the AI's part
+            # is done and a human will follow up.
+            reply_text = HANDOFF_CLOSING_MESSAGE
+            escalated = True
+            state["handoff_offered"] = False
         else:
+            # A genuine new question after an offer — answer it normally
+            # below; the offer re-triggers if slots are still all filled
+            # once this question is answered.
+            state["handoff_offered"] = False
+
             # 3) retrieve (real RAG)
             faq_hits, retrieve_trace = await asyncio.to_thread(
                 faq.search, transcript, 3, call_id=call_id, turn_index=turn_index,
@@ -649,6 +751,13 @@ async def process_turn(call_id: str, audio_bytes: bytes, audio_format: str = "wa
                     call_id, turn_index, state, intent,
                     [] if escalated else faq_context, escalated, traces,
                 )
+            if escalated and not _missing_slots(state, intent):
+                # Everything needed is collected — this turn's reply is the
+                # "anything else? wait or hang up" offer (see
+                # _escalation_note()'s `not need` branch).
+                offering_handoff = True
+                state["handoff_offered"] = True
+                reply_text = _ensure_handoff_offer(reply_text, offering_handoff)
         if not wants_to_end:
             # Would otherwise defeat the whole point — appending a "please
             # also give your name" onto the fixed goodbye message.
@@ -674,7 +783,9 @@ async def process_turn(call_id: str, audio_bytes: bytes, audio_format: str = "wa
 
         return _turn_response(call_id, turn_index, transcript, intent, reply_text,
                               reply_audio_b64, escalated, traces, blocked=blocked,
-                              ended=wants_to_end)
+                              ended=wants_to_end or handoff_closing,
+                              awaiting_operator=handoff_closing,
+                              offering_handoff=offering_handoff)
 
     except Exception as e:
         # Any stage above can still raise once BOTH the primary and fallback
@@ -689,10 +800,18 @@ async def process_turn(call_id: str, audio_bytes: bytes, audio_format: str = "wa
         state["consecutive_failures"] = state.get("consecutive_failures", 0) + 1
 
         ended = False
+        awaiting_operator = False
         if state["consecutive_failures"] >= MAX_CONSECUTIVE_FAILURES:
             if _is_business_hours():
+                # CONNECTING_MESSAGE promises a human callback — actually end
+                # the call here instead of leaving the caller looping with
+                # nothing happening (same bug as the escalation-handoff case
+                # above, same fix: don't say "an operator will handle it"
+                # without also ending the call).
                 reply_text = CONNECTING_MESSAGE
                 reply_audio_b64 = None
+                ended = True
+                awaiting_operator = True
                 try:
                     reply_audio_b64 = await _tts(call_id, turn_index, reply_text, traces)
                 except Exception:
@@ -714,4 +833,5 @@ async def process_turn(call_id: str, audio_bytes: bytes, audio_format: str = "wa
                         agent_text=reply_text, intent="error", escalated=True)
         state["turn_index"] = turn_index + 1
         return _turn_response(call_id, turn_index, "", "error",
-                              reply_text, reply_audio_b64, True, traces, ended=ended)
+                              reply_text, reply_audio_b64, True, traces,
+                              ended=ended, awaiting_operator=awaiting_operator)
