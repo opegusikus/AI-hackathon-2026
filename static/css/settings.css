@@ -39,6 +39,12 @@ body {
   padding: 6px 10px; border-radius: var(--radius);
 }
 #op-topbar a:hover { background: var(--line); color: var(--ink); }
+.link-button {
+  appearance: none; border: none; background: none; cursor: pointer;
+  color: var(--ink-dim); text-decoration: none; font: inherit; font-size: 13px;
+  padding: 6px 10px; border-radius: var(--radius);
+}
+.link-button:hover { background: var(--line); color: var(--ink); }
 
 #banner {
   flex: 0 0 auto; background: var(--red-wash); color: var(--red);

@@ -34,9 +34,9 @@ const NO_INPUT_MS = 10000;      // silence before a re-prompt
 const MAX_REPROMPTS = 2;        // re-prompts before ending the call
 const INTERJECT_MAX_MS = 8000;  // cap on speech captured while the agent "thinks"
 
-const FILLER_AUDIO = new Audio("/filler.wav");
+const FILLER_AUDIO = new Audio("/audio/filler.wav");
 FILLER_AUDIO.preload = "auto";
-const REPROMPT_AUDIO = new Audio("/reprompt.wav");
+const REPROMPT_AUDIO = new Audio("/audio/reprompt.wav");
 REPROMPT_AUDIO.preload = "auto";
 
 const $ = (id) => document.getElementById(id);
@@ -191,7 +191,7 @@ async function ensureMic() {
   });
   state.audioCtx = new (window.AudioContext || window.webkitAudioContext)();
   state.srcRate = state.audioCtx.sampleRate;
-  await state.audioCtx.audioWorklet.addModule("/vad-worklet.js");
+  await state.audioCtx.audioWorklet.addModule("/js/vad-worklet.js");
   const src = state.audioCtx.createMediaStreamSource(state.stream);
   state.worklet = new AudioWorkletNode(state.audioCtx, "capture-processor");
   src.connect(state.worklet);

@@ -157,7 +157,7 @@ function render(d) {
     <h3 class="sec">往復ごとの詳細</h3>
     ${turns || '<div class="dim">ターンがありませんでした</div>'}
     ${d.call_id ? `<div class="readonly-note">
-      <a href="/calls.html?id=${encodeURIComponent(d.call_id)}">🗂 この通話の完全な記録（モデルトレース含む）を履歴で見る →</a>
+      <a href="/pages/calls.html?id=${encodeURIComponent(d.call_id)}">🗂 この通話の完全な記録（モデルトレース含む）を履歴で見る →</a>
     </div>` : ""}`;
   $("resultPanel").classList.remove("hidden");
 }

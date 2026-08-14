@@ -17,7 +17,7 @@ from pathlib import Path
 from app import faq, guard, pipeline
 from app.llm import call_llm
 
-_FILLER = Path(__file__).resolve().parents[1] / "static" / "filler.wav"
+_FILLER = Path(__file__).resolve().parents[1] / "static" / "audio" / "filler.wav"
 
 
 def _jobs(client):

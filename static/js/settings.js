@@ -457,7 +457,7 @@ async function regenerateAudio() {
     const r = await fetch("/api/settings/audio/regenerate", { method: "POST" });
     if (!r.ok) throw new Error("HTTP " + r.status + "（TTS生成に失敗しました。既存の音声は変更されていません）");
     flashSaved("audioSaveStatus");
-    $("closedPreview").src = "/closed.wav?t=" + Date.now();  // bust cache
+    $("closedPreview").src = "/audio/closed.wav?t=" + Date.now();  // bust cache
   } catch (e) {
     showError("音声の再生成に失敗しました: " + e.message);
   } finally {

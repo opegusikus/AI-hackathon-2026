@@ -17,12 +17,12 @@ import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import Body, FastAPI, File, Form, UploadFile
+from fastapi import Body, Depends, FastAPI, File, Form, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from app import analytics, announcements, briefing, faq, ledger, pipeline, settings, simulate, warmup
+from app import analytics, announcements, auth, briefing, faq, ledger, pipeline, settings, simulate, telephony, warmup
 from app.llm import get_client
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -74,6 +74,11 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+# Twilio Voice webhooks (/voice/incoming, /voice/turn, /voice/turn/wait) —
+# server-to-server, not browser traffic, so the CORS restriction above
+# doesn't apply to them.
+app.include_router(telephony.router)
 
 
 def _derive_format(filename: str | None, content_type: str | None) -> str:
@@ -142,7 +147,7 @@ async def end_call(call_id: str):
     return briefing.generate(call_id)
 
 
-@app.get("/api/simulate/scenarios")
+@app.get("/api/simulate/scenarios", dependencies=[Depends(auth.require_auth)])
 async def list_scenarios():
     """Available AI-vs-AI test scenarios, for the simulator page's dropdown."""
     return {
@@ -152,7 +157,7 @@ async def list_scenarios():
     }
 
 
-@app.post("/api/simulate/{scenario_key}")
+@app.post("/api/simulate/{scenario_key}", dependencies=[Depends(auth.require_auth)])
 async def run_simulation(scenario_key: str):
     """Start one AI-customer-vs-AI-agent scenario as a background job and
     return immediately — a full run can legitimately take minutes (several
@@ -166,7 +171,7 @@ async def run_simulation(scenario_key: str):
     return {"job_id": job_id}
 
 
-@app.get("/api/simulate/jobs/{job_id}")
+@app.get("/api/simulate/jobs/{job_id}", dependencies=[Depends(auth.require_auth)])
 async def get_simulation_job(job_id: str):
     job = simulate.get_job(job_id)
     if job is None:
@@ -174,25 +179,94 @@ async def get_simulation_job(job_id: str):
     return job
 
 
-@app.post("/api/simulate/jobs/{job_id}/cancel")
+@app.post("/api/simulate/jobs/{job_id}/cancel", dependencies=[Depends(auth.require_auth)])
 async def cancel_simulation_job(job_id: str):
     if not simulate.cancel_job(job_id):
         return Response(status_code=404, content="unknown or already-finished job_id")
     return {"job_id": job_id, "status": "cancelling"}
 
 
+_LOGIN_ERRORS = {"1": "ユーザー名またはパスワードが正しくありません。"}
+_REGISTER_ERRORS = {
+    "invalid": "ユーザー名とパスワード（4文字以上）を入力してください。",
+    "mismatch": "パスワードが一致しません。",
+    "taken": "そのユーザー名は既に使われています。",
+}
+
+
+def _render_auth_page(filename: str, error: str | None, messages: dict, next_path: str = "/operator") -> HTMLResponse:
+    """login.html/register.html are plain static files with two textual
+    placeholders — no template engine needed for something this small."""
+    html = (STATIC_DIR / "pages" / filename).read_text(encoding="utf-8")
+    error_html = f'<div class="auth-error">{messages[error]}</div>' if error in messages else ""
+    html = html.replace("{{ERROR_HTML}}", error_html).replace("{{NEXT}}", next_path)
+    return HTMLResponse(html)
+
+
+@app.get("/login")
+async def login_page(next: str = "/operator", error: str | None = None):
+    return _render_auth_page("login.html", error, _LOGIN_ERRORS, next)
+
+
+@app.post("/login")
+async def login_submit(username: str = Form(...), password: str = Form(...), next: str = Form("/operator")):
+    if not auth.verify_credentials(username, password):
+        return RedirectResponse(f"/login?error=1&next={next}", status_code=303)
+    token = auth.create_session(username)
+    resp = RedirectResponse(next or "/operator", status_code=303)
+    auth.set_session_cookie(resp, token)
+    return resp
+
+
+@app.get("/register")
+async def register_page(error: str | None = None):
+    return _render_auth_page("register.html", error, _REGISTER_ERRORS)
+
+
+@app.post("/register")
+async def register_submit(username: str = Form(...), password: str = Form(...), password2: str = Form(...)):
+    if password != password2:
+        return RedirectResponse("/register?error=mismatch", status_code=303)
+    account, error = auth.create_account(username, password)
+    if account is None:
+        return RedirectResponse(f"/register?error={error}", status_code=303)
+    token = auth.create_session(account["username"])
+    resp = RedirectResponse("/operator", status_code=303)
+    auth.set_session_cookie(resp, token)
+    return resp
+
+
+@app.post("/logout")
+async def logout(request: Request):
+    auth.destroy_session(request.cookies.get(auth.COOKIE_NAME))
+    resp = RedirectResponse("/login", status_code=303)
+    auth.clear_session_cookie(resp)
+    return resp
+
+
 @app.get("/operator")
-async def operator_page():
-    """Serve the operator board at the clean /operator path (not /operator.html)."""
-    return FileResponse(STATIC_DIR / "operator.html")
+async def operator_page(request: Request):
+    """Serve the operator board at the clean /operator path (not
+    /operator.html). Redirects to /login rather than the 401 the API routes
+    use — this is the page a person actually navigates to first."""
+    if not auth.get_session_user(request.cookies.get(auth.COOKIE_NAME)):
+        return RedirectResponse("/login?next=/operator")
+    return FileResponse(STATIC_DIR / "pages" / "operator.html")
 
 
 @app.get("/settings")
-async def settings_page():
-    return FileResponse(STATIC_DIR / "settings.html")
+async def settings_page(request: Request):
+    if not auth.get_session_user(request.cookies.get(auth.COOKIE_NAME)):
+        return RedirectResponse("/login?next=/settings")
+    return FileResponse(STATIC_DIR / "pages" / "settings.html")
 
 
-@app.get("/api/settings")
+@app.get("/")
+async def index_page():
+    return FileResponse(STATIC_DIR / "pages" / "index.html")
+
+
+@app.get("/api/settings", dependencies=[Depends(auth.require_auth)])
 async def get_settings():
     return {
         "settings": settings.get_all(),
@@ -203,24 +277,24 @@ async def get_settings():
     }
 
 
-@app.put("/api/settings")
+@app.put("/api/settings", dependencies=[Depends(auth.require_auth)])
 async def update_settings(body: dict = Body(...)):
     settings.set_many(body)
     return {"settings": settings.get_all()}
 
 
-@app.put("/api/settings/hours")
+@app.put("/api/settings/hours", dependencies=[Depends(auth.require_auth)])
 async def update_business_hours(body: dict = Body(...)):
     settings.set_business_hours(body.get("hours") or [])
     return {"business_hours": settings.get_business_hours()}
 
 
-@app.get("/api/settings/contacts")
+@app.get("/api/settings/contacts", dependencies=[Depends(auth.require_auth)])
 async def list_contacts(type: str | None = None):
     return {"contacts": settings.list_contacts(type)}
 
 
-@app.post("/api/settings/contacts")
+@app.post("/api/settings/contacts", dependencies=[Depends(auth.require_auth)])
 async def create_contact(body: dict = Body(...)):
     contact = settings.add_contact(body.get("type", ""), body.get("label", ""), body.get("value", ""))
     if contact is None:
@@ -228,26 +302,26 @@ async def create_contact(body: dict = Body(...)):
     return contact
 
 
-@app.put("/api/settings/contacts/{contact_id}")
+@app.put("/api/settings/contacts/{contact_id}", dependencies=[Depends(auth.require_auth)])
 async def update_contact(contact_id: str, body: dict = Body(...)):
     if not settings.update_contact(contact_id, body.get("label", ""), body.get("value", "")):
         return Response(status_code=404, content="unknown contact")
     return {"id": contact_id}
 
 
-@app.delete("/api/settings/contacts/{contact_id}")
+@app.delete("/api/settings/contacts/{contact_id}", dependencies=[Depends(auth.require_auth)])
 async def delete_contact(contact_id: str):
     if not settings.delete_contact(contact_id):
         return Response(status_code=404, content="unknown contact")
     return {"id": contact_id}
 
 
-@app.get("/api/settings/holidays")
+@app.get("/api/settings/holidays", dependencies=[Depends(auth.require_auth)])
 async def list_holidays():
     return {"holidays": settings.list_holidays()}
 
 
-@app.post("/api/settings/holidays")
+@app.post("/api/settings/holidays", dependencies=[Depends(auth.require_auth)])
 async def create_holiday(body: dict = Body(...)):
     date = body.get("date", "")
     if not date:
@@ -256,38 +330,38 @@ async def create_holiday(body: dict = Body(...)):
     return {"date": date}
 
 
-@app.delete("/api/settings/holidays/{date}")
+@app.delete("/api/settings/holidays/{date}", dependencies=[Depends(auth.require_auth)])
 async def delete_holiday(date: str):
     if not settings.delete_holiday(date):
         return Response(status_code=404, content="unknown holiday date")
     return {"date": date}
 
 
-@app.get("/api/settings/faq")
+@app.get("/api/settings/faq", dependencies=[Depends(auth.require_auth)])
 async def list_faq():
     return {"entries": faq.list_entries()}
 
 
-@app.post("/api/settings/faq")
+@app.post("/api/settings/faq", dependencies=[Depends(auth.require_auth)])
 async def create_faq(body: dict = Body(...)):
     return faq.add_entry(body.get("q", ""), body.get("a", ""), body.get("tags") or [])
 
 
-@app.put("/api/settings/faq/{entry_id}")
+@app.put("/api/settings/faq/{entry_id}", dependencies=[Depends(auth.require_auth)])
 async def update_faq(entry_id: str, body: dict = Body(...)):
     if not faq.update_entry(entry_id, body.get("q", ""), body.get("a", ""), body.get("tags") or []):
         return Response(status_code=404, content="unknown faq entry")
     return {"id": entry_id}
 
 
-@app.delete("/api/settings/faq/{entry_id}")
+@app.delete("/api/settings/faq/{entry_id}", dependencies=[Depends(auth.require_auth)])
 async def delete_faq(entry_id: str):
     if not faq.delete_entry(entry_id):
         return Response(status_code=404, content="unknown faq entry")
     return {"id": entry_id}
 
 
-@app.post("/api/settings/audio/regenerate")
+@app.post("/api/settings/audio/regenerate", dependencies=[Depends(auth.require_auth)])
 async def regenerate_audio():
     ok = await asyncio.to_thread(pipeline.regenerate_closed_audio)
     if not ok:
@@ -307,12 +381,12 @@ async def get_playable_announcements(slot: str):
     return {"phrases": [{"id": p["id"], "audio_url": f"/announcements/{p['id']}.wav"} for p in phrases]}
 
 
-@app.get("/api/settings/announcements")
+@app.get("/api/settings/announcements", dependencies=[Depends(auth.require_auth)])
 async def list_announcement_phrases(slot: str | None = None):
     return {"phrases": announcements.list_phrases(slot)}
 
 
-@app.post("/api/settings/announcements")
+@app.post("/api/settings/announcements", dependencies=[Depends(auth.require_auth)])
 async def create_announcement_phrase(body: dict = Body(...)):
     phrase = announcements.add_phrase(body.get("slot", ""), body.get("text", ""))
     if phrase is None:
@@ -320,21 +394,21 @@ async def create_announcement_phrase(body: dict = Body(...)):
     return phrase
 
 
-@app.put("/api/settings/announcements/{phrase_id}")
+@app.put("/api/settings/announcements/{phrase_id}", dependencies=[Depends(auth.require_auth)])
 async def update_announcement_phrase(phrase_id: str, body: dict = Body(...)):
     if not announcements.update_phrase(phrase_id, body.get("text", "")):
         return Response(status_code=404, content="unknown phrase")
     return {"id": phrase_id}
 
 
-@app.delete("/api/settings/announcements/{phrase_id}")
+@app.delete("/api/settings/announcements/{phrase_id}", dependencies=[Depends(auth.require_auth)])
 async def delete_announcement_phrase(phrase_id: str):
     if not announcements.delete_phrase(phrase_id):
         return Response(status_code=404, content="unknown phrase")
     return {"id": phrase_id}
 
 
-@app.put("/api/settings/announcements/{slot}/order")
+@app.put("/api/settings/announcements/{slot}/order", dependencies=[Depends(auth.require_auth)])
 async def reorder_announcement_phrases(slot: str, body: dict = Body(...)):
     if slot not in announcements.VALID_SLOTS:
         return Response(status_code=404, content="unknown slot")
@@ -342,7 +416,7 @@ async def reorder_announcement_phrases(slot: str, body: dict = Body(...)):
     return {"slot": slot}
 
 
-@app.post("/api/settings/announcements/{phrase_id}/generate")
+@app.post("/api/settings/announcements/{phrase_id}/generate", dependencies=[Depends(auth.require_auth)])
 async def generate_announcement_audio(phrase_id: str):
     ok = await asyncio.to_thread(announcements.generate_phrase_audio, phrase_id)
     if not ok:
@@ -350,14 +424,14 @@ async def generate_announcement_audio(phrase_id: str):
     return {"id": phrase_id, "status": "ok"}
 
 
-@app.get("/api/operator/board")
+@app.get("/api/operator/board", dependencies=[Depends(auth.require_auth)])
 async def get_operator_board():
     """Finished calls grouped into new/processing/archived for the operator
     ticket board. No cost fields — see analytics.operator_board()."""
     return analytics.operator_board()
 
 
-@app.patch("/api/call/{call_id}/status")
+@app.patch("/api/call/{call_id}/status", dependencies=[Depends(auth.require_auth)])
 async def set_call_status(call_id: str, body: dict = Body(...)):
     """Move a ticket between operator-board columns (drag and drop)."""
     status = body.get("status")
@@ -366,18 +440,18 @@ async def set_call_status(call_id: str, body: dict = Body(...)):
     return {"call_id": call_id, "status": status}
 
 
-@app.get("/api/stats")
+@app.get("/api/stats", dependencies=[Depends(auth.require_auth)])
 async def get_stats():
     return analytics.stats()
 
 
-@app.get("/api/calls")
+@app.get("/api/calls", dependencies=[Depends(auth.require_auth)])
 async def list_calls(limit: int = 50, include_empty: bool = False):
     """Call history list (operator inbox). Empty calls hidden by default."""
     return {"calls": analytics.call_list(limit, include_empty)}
 
 
-@app.get("/api/call/{call_id}")
+@app.get("/api/call/{call_id}", dependencies=[Depends(auth.require_auth)])
 async def get_call(call_id: str):
     """Full read-only record of one call: conversation, trace, handoff brief."""
     d = analytics.call_detail(call_id)

@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>つなぎ — オペレーター</title>
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🎫</text></svg>">
-  <link rel="stylesheet" href="/operator.css">
+  <link rel="stylesheet" href="/css/operator.css">
 </head>
 <body>
   <div id="op-app">
@@ -21,6 +21,7 @@
       <a href="/settings" id="settingsBtn" class="menu-item">⚙ 設定</a>
       <div class="menu-spacer"></div>
       <a href="/" class="menu-item">← デモ</a>
+      <form method="POST" action="/logout"><button type="submit" class="menu-item">ログアウト</button></form>
     </nav>
 
     <div id="banner" class="hidden"></div>
@@ -49,6 +50,6 @@
     </main>
   </div>
 
-  <script src="/operator.js"></script>
+  <script src="/js/operator.js"></script>
 </body>
 </html>

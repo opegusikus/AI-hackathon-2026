@@ -137,3 +137,14 @@ CREATE TABLE IF NOT EXISTS announcement_phrases (
     sort_order         INTEGER NOT NULL DEFAULT 0,
     audio_generated_at TEXT                 -- NULL = never generated, or stale (text edited since)
 );
+
+-- Staff logins gating /operator, /settings, call history, and the simulator
+-- (app/auth.py). Deliberately no roles/permissions — every account has
+-- identical access, this just distinguishes who's logged in.
+CREATE TABLE IF NOT EXISTS accounts (
+    id            TEXT PRIMARY KEY,   -- uuid4
+    username      TEXT NOT NULL UNIQUE,
+    password_hash TEXT NOT NULL,      -- PBKDF2-HMAC-SHA256, see app/auth.py
+    salt          TEXT NOT NULL,      -- per-account, hex
+    created_at    TEXT NOT NULL
+);

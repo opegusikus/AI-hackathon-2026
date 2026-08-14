@@ -5,14 +5,15 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>つなぎ — 設定</title>
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>⚙</text></svg>">
-  <link rel="stylesheet" href="/settings.css">
+  <link rel="stylesheet" href="/css/settings.css">
 </head>
 <body>
   <div id="app">
         <header id="op-topbar">
       <div class="brand"><img class="logo" id="logo" src="/assets/logo/logo.svg" alt="つなぎ">うなぎつなぎ<span>オペレーター受付</span></div>
-      <div>
-        <div><a href="/operator">← オペレーター</a></div>
+      <div style="display:flex; align-items:center; gap:4px;">
+        <a href="/operator">← オペレーター</a>
+        <form method="POST" action="/logout"><button type="submit" class="link-button">ログアウト</button></form>
       </div>
     </header>
 
@@ -89,7 +90,7 @@
           <button class="secondary" id="regenerateAudioBtn">🔊 営業時間外メッセージを再生成</button>
           <span class="save-status hidden" id="audioSaveStatus">再生成しました</span>
         </div>
-        <audio id="closedPreview" controls src="/closed.wav" style="margin-top:10px;width:100%"></audio>
+        <audio id="closedPreview" controls src="/audio/closed.wav" style="margin-top:10px;width:100%"></audio>
       </section>
 
       <section class="panel">
@@ -124,6 +125,6 @@
     </main>
   </div>
 
-  <script src="/settings.js"></script>
+  <script src="/js/settings.js"></script>
 </body>
 </html>
