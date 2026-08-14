@@ -1,9 +1,9 @@
-# つなぎ Tsunagi — 日本のコールセンター向けAI一次対応
+# うなぎつなぎ Unagi Tsunagi — 日本のコールセンター向けAI一次対応
 
 **日本語** | [English](README_en.md)
 
 <!-- TODO(Stage 8): 本物のデモGIFに差し替える -->
-![Tsunagi demo](docs/demo.gif)
+![Tsunagi demo](https://youtu.be/T6a6gYo-jQk)
 
 行列が長いとき、または営業時間外のとき、電話はつなぎに転送されます。つなぎは日本語で
 応対し、お客様のご要望を理解し、FAQで答えられるものはその場で解決します。それ以外は

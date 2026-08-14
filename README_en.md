@@ -3,7 +3,7 @@
 [日本語](README.md) | **English**
 
 <!-- TODO(Stage 8): replace with the real demo GIF -->
-![Tsunagi demo](docs/demo.gif)
+![Tsunagi demo](https://youtu.be/T6a6gYo-jQk)
 
 When the queue is long or the office is closed, the call forwards to Tsunagi. It
 answers in Japanese, understands the caller, resolves what it can from the

@@ -1,88 +1,94 @@
-# Onboarding a customer onto a real phone line
+# 実際の電話回線への顧客オンボーディング
 
-Tsunagi is single-tenant: one deployment holds one company's settings, FAQ,
-hours, and call history. To onboard a new customer, stand up a new isolated
-instance for them rather than adding them into an existing one. There is no
-code to write per customer — this is an ops checklist.
+**日本語** | [English](DEPLOY_en.md)
 
-## 1. Provision a phone number
+つなぎはシングルテナント構成です。1つのデプロイが1社分の設定・FAQ・営業時間・
+通話履歴を保持します。新規顧客をオンボーディングする際は、既存インスタンスに
+追加するのではなく、その顧客専用の独立したインスタンスを新たに立ち上げてくだ
+さい。顧客ごとに書くコードはありません — これは運用チェックリストです。
 
-Buy an inbound number for this customer from Twilio (050 IP number or a
-local JP number, per their preference). Do this per customer, not from a
-pre-stocked pool — Twilio provisions numbers on demand in seconds via the
-Console or API, and an idle pool just accrues monthly rental for nothing.
+## 1. 電話番号を取得する
 
-## 2. Stand up the instance
+この顧客向けの着信番号をTwilioで購入します(050番号か市外局番付きの日本の
+番号かは顧客の希望に応じて)。あらかじめ番号をストックしておくのではなく、
+顧客ごとにその都度取得してください。Twilioの番号発行はConsoleやAPI経由で
+数秒で完了しますし、遊休の番号ストックは何も生まずに毎月の維持費だけがかか
+ります。
+
+## 2. インスタンスを立ち上げる
 
 ```
 mkdir customer-x && cd customer-x
 git clone <this repo> .
-cp .env.example .env          # fill in ORCAROUTER_API_KEY, TWILIO_ACCOUNT_SID,
-                               # TWILIO_AUTH_TOKEN, PUBLIC_BASE_URL, budget caps
+cp .env.example .env          # ORCAROUTER_API_KEY, TWILIO_ACCOUNT_SID,
+                               # TWILIO_AUTH_TOKEN, PUBLIC_BASE_URL, 予算上限を記入
 mkdir -p data
-touch data/tsunagi.db data/closed.wav   # pre-create — Docker turns a missing
-                               # bind-mount target into a directory otherwise
+touch data/tsunagi.db data/closed.wav   # 事前に作成しておく — Dockerはbind-mount先が
+                               # 存在しないとディレクトリとして作ってしまうため
 mkdir -p data/announcements
-HOST_PORT=8001 docker compose up -d     # pick a free host port per customer
+HOST_PORT=8001 docker compose up -d     # 顧客ごとに空いているホストポートを指定
 ```
 
-`ledger.init_db()` creates the schema automatically on first boot — no
-migration step needed.
+`ledger.init_db()` が初回起動時に自動でスキーマを作成します — マイグレー
+ション作業は不要です。
 
-Put the instance behind HTTPS (a reverse proxy — Caddy/nginx/your PaaS's
-TLS termination — since Twilio requires an HTTPS webhook URL in production)
-and make sure `PUBLIC_BASE_URL` in `.env` matches that public HTTPS origin
-exactly, since telephony.py signs/builds URLs against it.
+インスタンスは必ずHTTPS配下に置いてください(リバースプロキシ — Caddy/nginx
+やPaaSのTLS終端など。Twilioは本番環境でHTTPSのWebhook URLを要求するため)。
+そして `.env` の `PUBLIC_BASE_URL` がその公開HTTPSオリジンと完全に一致する
+ようにしてください。telephony.pyがこの値を基準にURLを署名・生成するためです。
 
-## 3. Configure the customer's business info
+## 3. 顧客の事業情報を設定する
 
-Everything here is the existing Settings page — no new code:
-- `/settings` → company name, service area, labeled phone/address contacts
-- Business hours (per-weekday) + irregular holiday overrides
-- FAQ entries
-- Pre-listen / closing announcement phrases (generate their audio from the
-  Settings page once text is finalized)
-- Regenerate `closed.wav` (Settings → audio regenerate action) after hours
-  are set, so the outside-hours message actually reflects them
+ここはすべて既存のSettingsページで完結し、新規コードは不要です:
+- `/settings` → 会社名、サービス提供エリア、ラベル付きの電話/住所連絡先
+- 営業時間(曜日ごと)+ 不定休の個別上書き設定
+- FAQエントリ
+- 事前アナウンス/クロージングの案内文言(Settingsページから文言確定後に
+  音声を生成)
+- 営業時間設定後は `closed.wav` を再生成(Settings → 音声再生成アクション)
+  し、時間外メッセージが実際の営業時間を正しく反映するようにする
 
-## 4. Point the number at this instance
+## 4. 電話番号をこのインスタンスに向ける
 
-In the Twilio Console, set this number's "A call comes in" webhook to
-`https://<this-instance-host>/voice/incoming` (HTTP POST).
+Twilio Consoleで、この番号の「A call comes in」Webhookを
+`https://<this-instance-host>/voice/incoming`(HTTP POST)に設定します。
 
-## 5. Connect the customer's real line
+## 5. 顧客の実回線を接続する
 
-Recommended: the customer forwards their existing business number to the
-new Twilio number on no-answer/busy (not a full port). Reversible in one
-setting on their end if anything needs rolling back — consistent with this
-product's "never acts irreversibly" principle applied to the rollout itself.
+推奨: 顧客の既存の代表番号を、不応答/話中時にこの新しいTwilio番号へ転送設
+定する(完全な番号移行ではなく)。何か問題があれば顧客側の設定を1つ戻すだ
+けで元に戻せます — これは本製品の「後戻りできない操作は一切しない」という
+原則を、展開作業そのものにも適用したものです。
 
-## 6. Before calling it live
+## 6. 本番稼働前の確認事項
 
-- Place a real test call end-to-end: greeting plays, a turn round-trips,
-  ending the call (or business hours closing) triggers the goodbye and a
-  briefing shows up on `/operator`.
-- Create at least one account at `https://<this-instance-host>/register`
-  before handing the URL to the customer — `/operator`, `/settings`, call
-  history, and the simulator all redirect to `/login`/401 without a valid
-  session (app/auth.py). Each staff member can have their own account
-  (username + password, no roles/permissions — every account has identical
-  access).
-  **Accepted tradeoff, not an oversight**: `/register` is open to anyone
-  who finds the URL, with no invite step — once this instance is public,
-  anyone who finds it can create their own account and see caller PII / edit
-  settings. Fine for a low-key pilot; revisit before wider rollout.
-  Known accepted gap: `/pages/operator.html`/`/pages/settings.html`/
-  `/pages/calls.html`/`/pages/simulate.html`/`/pages/stats.html` are still
-  fetchable at their raw paths via the static file mount — that leaks page
-  markup only, since every API call those pages make still 401s without a
-  valid session.
-- Sanity-check real end-to-end per-turn latency against Twilio's ~15s
-  webhook budget (app/telephony.py's hold/poll loop absorbs some of this,
-  capped at `MAX_POLL_ATTEMPTS` — see its module docstring).
+- 実際に一本テスト通話をエンドツーエンドで行う: 挨拶が再生され、ターンが
+  往復し、通話終了(または営業時間外クローズ)でお別れメッセージがトリガー
+  され、`/operator` に引き継ぎカードが表示されることを確認する。
+- 顧客にURLを渡す前に、`https://<this-instance-host>/register` で少なくとも
+  1つアカウントを作成しておく — `/operator`、`/settings`、通話履歴、シミュ
+  レーターは有効なセッションがなければすべて `/login`/401 にリダイレクトさ
+  れます(app/auth.py)。スタッフごとに個別アカウントを持てます(ユーザー
+  名+パスワードのみで、権限・ロールの区分はなく、すべてのアカウントが同じ
+  アクセス権を持ちます)。
+  **意図的に受け入れているトレードオフであり、見落としではありません**:
+  `/register` は招待制ではなく、URLを知っていれば誰でも開放されています —
+  このインスタンスが公開された時点で、URLを見つけた誰もが自分でアカウント
+  を作成し、発信者のPIIを閲覧したり設定を編集したりできてしまいます。小規
+  模なパイロット運用では問題ありませんが、より広い展開の前には見直しが必要
+  です。
+  既知の許容ギャップ: `/pages/operator.html`/`/pages/settings.html`/
+  `/pages/calls.html`/`/pages/simulate.html`/`/pages/stats.html` は静的
+  ファイルマウント経由でそのままの生パスからも取得可能です — ただしこれら
+  のページが呼び出すAPIはすべて有効なセッションがなければ401になるため、
+  漏れるのはページのマークアップのみです。
+- 実際のエンドツーエンドの1ターンあたりレイテンシを、Twilioの約15秒の
+  Webhookタイムアウト予算と照らして問題ないか確認する(app/telephony.pyの
+  hold/pollループが一部を吸収しますが、`MAX_POLL_ATTEMPTS` で上限があります
+  — 詳細は同モジュールのdocstringを参照)。
 
-## Adding another customer later
+## 後日、別の顧客を追加する場合
 
-Repeat from step 1 with a new directory, a new `.env`, a new `HOST_PORT`,
-and a new Twilio number. Each instance is fully independent — no shared
-database, no shared settings, no code changes.
+手順1から、新しいディレクトリ・新しい `.env`・新しい `HOST_PORT`・新しい
+Twilio番号で繰り返してください。各インスタンスは完全に独立しています —
+データベースの共有も、設定の共有も、コード変更も不要です。
