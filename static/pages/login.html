@@ -1,0 +1,29 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>つなぎ — ログイン</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🔒</text></svg>">
+  <link rel="stylesheet" href="/css/auth.css">
+</head>
+<body>
+  <div class="auth-card">
+    <div class="auth-brand"><img src="/assets/logo/logo.svg" alt="つなぎ">うなぎつなぎ ログイン</div>
+    {{ERROR_HTML}}
+    <form method="POST" action="/login">
+      <input type="hidden" name="next" value="{{NEXT}}">
+      <div class="auth-field">
+        <label for="username">ユーザー名</label>
+        <input id="username" name="username" autocomplete="username" required autofocus>
+      </div>
+      <div class="auth-field">
+        <label for="password">パスワード</label>
+        <input id="password" name="password" type="password" autocomplete="current-password" required>
+      </div>
+      <button class="auth-submit" type="submit">ログイン</button>
+    </form>
+    <div class="auth-switch">アカウントをお持ちでない方は <a href="/register">新規登録</a></div>
+  </div>
+</body>
+</html>

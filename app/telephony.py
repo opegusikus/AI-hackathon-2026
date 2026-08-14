@@ -1,7 +1,7 @@
 """
 Twilio Voice adapter: bridges a real inbound phone call to the same
 pipeline.process_turn() the browser demo drives. Twilio's own <Record> verb
-does the caller-silence detection that static/app.js's client-side VAD does
+does the caller-silence detection that static/js/app.js's client-side VAD does
 for the browser, and static/{reprompt,closed}.wav / the announcement queues
 are reused as-is — this module is call-control glue, not a second pipeline.
 
@@ -50,8 +50,8 @@ RECORD_MAX_LENGTH_S = "30"
 POLL_INTERVAL_S = 2
 MAX_POLL_ATTEMPTS = 10        # ~20s of total hold before giving up
 
-# Mirrors static/app.js's MAX_REPROMPTS=2 — same tolerance for silence,
-# reusing the same pre-recorded static/reprompt.wav.
+# Mirrors static/js/app.js's MAX_REPROMPTS=2 — same tolerance for silence,
+# reusing the same pre-recorded static/audio/reprompt.wav.
 MAX_REPROMPTS = 2
 
 HOLD_MESSAGE = "少々お待ちください。"
@@ -101,7 +101,7 @@ def _validate_twilio_request(request: Request, form: dict) -> bool:
 
 def _closed_twiml() -> str:
     vr = VoiceResponse()
-    vr.play(f"{_base_url()}/closed.wav")
+    vr.play(f"{_base_url()}/audio/closed.wav")
     vr.hangup()
     return str(vr)
 
@@ -128,10 +128,10 @@ def _hold_twiml(call_id: str) -> str:
 def _no_input_twiml(call_id: str, streak: int) -> str:
     vr = VoiceResponse()
     if streak > MAX_REPROMPTS:
-        vr.play(f"{_base_url()}/reprompt.wav")
+        vr.play(f"{_base_url()}/audio/reprompt.wav")
         vr.hangup()
         return str(vr)
-    vr.play(f"{_base_url()}/reprompt.wav")
+    vr.play(f"{_base_url()}/audio/reprompt.wav")
     vr.record(
         action=f"{_base_url()}/voice/turn?call_id={call_id}",
         method="POST", timeout=RECORD_TIMEOUT_S, max_length=RECORD_MAX_LENGTH_S,

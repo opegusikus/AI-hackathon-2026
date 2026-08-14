@@ -16,4 +16,4 @@ services:
       # Durable, customer-specific state — survives image rebuilds/recreates.
       - ./data/tsunagi.db:/app/tsunagi.db
       - ./data/announcements:/app/static/announcements
-      - ./data/closed.wav:/app/static/closed.wav
+      - ./data/closed.wav:/app/static/audio/closed.wav

@@ -197,7 +197,7 @@ _REGISTER_ERRORS = {
 def _render_auth_page(filename: str, error: str | None, messages: dict, next_path: str = "/operator") -> HTMLResponse:
     """login.html/register.html are plain static files with two textual
     placeholders — no template engine needed for something this small."""
-    html = (STATIC_DIR / filename).read_text(encoding="utf-8")
+    html = (STATIC_DIR / "pages" / filename).read_text(encoding="utf-8")
     error_html = f'<div class="auth-error">{messages[error]}</div>' if error in messages else ""
     html = html.replace("{{ERROR_HTML}}", error_html).replace("{{NEXT}}", next_path)
     return HTMLResponse(html)
@@ -251,14 +251,19 @@ async def operator_page(request: Request):
     use — this is the page a person actually navigates to first."""
     if not auth.get_session_user(request.cookies.get(auth.COOKIE_NAME)):
         return RedirectResponse("/login?next=/operator")
-    return FileResponse(STATIC_DIR / "operator.html")
+    return FileResponse(STATIC_DIR / "pages" / "operator.html")
 
 
 @app.get("/settings")
 async def settings_page(request: Request):
     if not auth.get_session_user(request.cookies.get(auth.COOKIE_NAME)):
         return RedirectResponse("/login?next=/settings")
-    return FileResponse(STATIC_DIR / "settings.html")
+    return FileResponse(STATIC_DIR / "pages" / "settings.html")
+
+
+@app.get("/")
+async def index_page():
+    return FileResponse(STATIC_DIR / "pages" / "index.html")
 
 
 @app.get("/api/settings", dependencies=[Depends(auth.require_auth)])

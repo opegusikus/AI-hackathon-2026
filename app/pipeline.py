@@ -493,14 +493,14 @@ CONNECTING_MESSAGE = (
 # settings-editable now, so a specific time here would drift out of sync.
 # The SPOKEN audio (closed.wav) can still mention specific hours since it's
 # regenerated from current settings whenever they change (see
-# static/closed.wav generation via /api/settings/audio/regenerate) — it's
+# static/audio/closed.wav generation via /api/settings/audio/regenerate) — it's
 # pre-recorded, NOT generated live, since this fires exactly when the TTS
 # API might also be the thing that's down.
 CLOSED_MESSAGE = (
     "申し訳ございません。ただいま営業時間外のため、お電話を承ることができません。"
     "恐れ入りますが、営業時間内に改めておかけ直しください。"
 )
-_CLOSED_AUDIO_PATH = Path(__file__).resolve().parents[1] / "static" / "closed.wav"
+_CLOSED_AUDIO_PATH = Path(__file__).resolve().parents[1] / "static" / "audio" / "closed.wav"
 
 
 def _is_business_hours() -> bool:
@@ -535,7 +535,7 @@ def _closed_spoken_text() -> str:
 
 
 def regenerate_closed_audio(client=None) -> bool:
-    """Regenerate static/closed.wav from current settings (voice + business
+    """Regenerate static/audio/closed.wav from current settings (voice + business
     hours). A live TTS call — explicit admin action only, never automatic,
     so a failure here can't silently break the one message that's supposed
     to survive a TTS outage. Returns False (leaving the existing file

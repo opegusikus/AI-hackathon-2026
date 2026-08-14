@@ -72,10 +72,11 @@ product's "never acts irreversibly" principle applied to the rollout itself.
   who finds the URL, with no invite step — once this instance is public,
   anyone who finds it can create their own account and see caller PII / edit
   settings. Fine for a low-key pilot; revisit before wider rollout.
-  Known accepted gap: `operator.html`/`settings.html`/`calls.html`/
-  `simulate.html`/`stats.html` are still fetchable at their raw filenames
-  via the static file mount — that leaks page markup only, since every
-  API call those pages make still 401s without a valid session.
+  Known accepted gap: `/pages/operator.html`/`/pages/settings.html`/
+  `/pages/calls.html`/`/pages/simulate.html`/`/pages/stats.html` are still
+  fetchable at their raw paths via the static file mount — that leaks page
+  markup only, since every API call those pages make still 401s without a
+  valid session.
 - Sanity-check real end-to-end per-turn latency against Twilio's ~15s
   webhook budget (app/telephony.py's hold/poll loop absorbs some of this,
   capped at `MAX_POLL_ATTEMPTS` — see its module docstring).

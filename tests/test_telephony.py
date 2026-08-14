@@ -22,7 +22,7 @@ def base_url(monkeypatch):
 
 def test_closed_twiml_plays_closed_wav_and_hangs_up():
     xml = telephony._closed_twiml()
-    assert "<Play>https://example.com/closed.wav</Play>" in xml
+    assert "<Play>https://example.com/audio/closed.wav</Play>" in xml
     assert "<Hangup" in xml
 
 
@@ -53,14 +53,14 @@ def test_hold_twiml_says_hold_message_and_redirects_to_wait_attempt_1():
 
 def test_no_input_twiml_reprompts_and_records_when_under_threshold():
     xml = telephony._no_input_twiml("CA123", telephony.MAX_REPROMPTS)
-    assert "<Play>https://example.com/reprompt.wav</Play>" in xml
+    assert "<Play>https://example.com/audio/reprompt.wav</Play>" in xml
     assert "<Record" in xml
     assert "<Hangup" not in xml
 
 
 def test_no_input_twiml_hangs_up_when_streak_exceeds_max_reprompts():
     xml = telephony._no_input_twiml("CA123", telephony.MAX_REPROMPTS + 1)
-    assert "<Play>https://example.com/reprompt.wav</Play>" in xml
+    assert "<Play>https://example.com/audio/reprompt.wav</Play>" in xml
     assert "<Hangup" in xml
     assert "<Record" not in xml
 
