@@ -187,6 +187,11 @@ function startTimer() {
 
 async function ensureMic() {
   if (state.audioCtx) return;
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    throw new Error(
+      "マイクAPIが利用できません。HTTPSまたは http://localhost でアクセスしてください（http://IPアドレス では動作しません）。"
+    );
+  }
   state.stream = await navigator.mediaDevices.getUserMedia({
     audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
   });

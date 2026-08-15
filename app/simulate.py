@@ -1,23 +1,21 @@
 """
 AI-vs-AI test harness. An LLM plays a customer following a scenario persona;
-its lines are synthesized to audio (Windows SAPI) and sent through the real
-pipeline exactly like a browser caller, so this exercises ASR, intent,
-guard, retrieval, reply and TTS end to end — not just the reply prompt.
+its lines are synthesized to audio and sent through the real pipeline exactly
+like a browser caller, so this exercises ASR, intent, guard, retrieval, reply
+and TTS end to end — not just the reply prompt.
 
 Dev/test tool only. Not part of the live call path.
 """
 
 import asyncio
-import subprocess
-import tempfile
 import uuid
-from pathlib import Path
 
 from app import briefing, ledger, pipeline
 from app.llm import call_llm
 
 CUSTOMER_MODEL = "google/gemini-2.5-flash-lite"
-SAPI_VOICE = "Microsoft Haruka Desktop"
+CUSTOMER_TTS_MODEL = "openai/gpt-4o-mini-tts"
+CUSTOMER_TTS_VOICE = "alloy"
 MAX_TURNS = 8
 
 SCENARIOS = {
@@ -170,26 +168,14 @@ def _customer_turn(scenario_key: str, history: list[dict]) -> tuple[str, bool]:
     return text, done
 
 
-def _sapi_tts(text: str) -> bytes:
-    """Synthesize `text` to WAV bytes via Windows SAPI. Text goes through a
-    temp file, not a PowerShell argument, so no quoting/injection concerns."""
-    with tempfile.TemporaryDirectory() as td:
-        txt_path = Path(td) / "in.txt"
-        wav_path = Path(td) / "out.wav"
-        txt_path.write_text(text, encoding="utf-8")
-        script = (
-            "Add-Type -AssemblyName System.Speech; "
-            "$s = New-Object System.Speech.Synthesis.SpeechSynthesizer; "
-            f"$s.SelectVoice('{SAPI_VOICE}'); "
-            f"$t = Get-Content -Raw -Encoding UTF8 '{txt_path}'; "
-            f"$s.SetOutputToWaveFile('{wav_path}'); "
-            "$s.Speak($t); $s.Dispose()"
-        )
-        subprocess.run(
-            ["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
-            check=True, capture_output=True, timeout=30,
-        )
-        return wav_path.read_bytes()
+def _tts(text: str) -> bytes:
+    """Synthesize `text` to WAV bytes via the same OrcaRouter TTS the main pipeline uses."""
+    resp, _trace = call_llm(
+        "sim_tts", CUSTOMER_TTS_MODEL,
+        endpoint="speech",
+        input=text, voice=CUSTOMER_TTS_VOICE, response_format="wav",
+    )
+    return resp.content
 
 
 async def run_scenario(scenario_key: str, on_progress=None) -> dict:
@@ -219,7 +205,7 @@ async def run_scenario(scenario_key: str, on_progress=None) -> dict:
             done = False
         history.append({"role": "customer", "text": customer_text})
 
-        audio = await asyncio.to_thread(_sapi_tts, customer_text)
+        audio = await asyncio.to_thread(_tts, customer_text)
         result = await pipeline.process_turn(call_id, audio, audio_format="wav")
 
         history.append({"role": "agent", "text": result["reply_text"]})

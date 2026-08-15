@@ -21,6 +21,11 @@ function showError(msg) {
 async function loadScenarios() {
   try {
     const r = await fetch("/api/simulate/scenarios");
+    if (r.status === 401) {
+      showError("ログインが必要です。ログインしてから再度お試しください。");
+      return;
+    }
+    if (!r.ok) throw new Error("HTTP " + r.status);
     const { scenarios } = await r.json();
     $("scenarioSelect").innerHTML = scenarios
       .map((s) => `<option value="${esc(s.key)}">${esc(s.title)}</option>`)
