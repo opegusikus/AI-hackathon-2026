@@ -441,9 +441,12 @@ async def set_call_status(call_id: str, body: dict = Body(...)):
 
 
 @app.get("/api/stats", dependencies=[Depends(auth.require_auth)])
-async def get_stats(start: str | None = None, end: str | None = None):
-    """start/end are YYYY-MM-DD; both optional, unset = all-time."""
-    return analytics.stats(start, end)
+async def get_stats(start: str | None = None, end: str | None = None, mode: str = "current"):
+    """start/end are YYYY-MM-DD; both optional, unset = all-time.
+    mode: "current" (default) restricts コストの内訳/推論トークン/累計コスト・USD to each
+    stage's currently-configured model; "all" removes that restriction.
+    Invalid values normalize to "current" inside analytics.stats()."""
+    return analytics.stats(start, end, mode)
 
 
 @app.get("/api/calls", dependencies=[Depends(auth.require_auth)])

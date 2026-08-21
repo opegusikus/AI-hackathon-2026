@@ -4,6 +4,34 @@ the demo page. SQL mirrors 02_DATA_MODEL.md.
 """
 
 from app import ledger
+from app import briefing, faq, guard, pipeline
+
+# stage -> the model constant currently configured as PRIMARY for that stage.
+# Matched against requested_model (exact string, no provider-prefix ambiguity
+# — see served_model note in app/llm.py compute_cost()). A stage's fallback
+# constant (e.g. REPLY_FALLBACK, TRANSCRIBE_FALLBACK) is deliberately absent:
+# a fallback-triggered attempt is not "currently configured", it's a failover.
+CURRENT_MODEL_BY_STAGE = {
+    "guard": guard.GUARD_MODEL,
+    "transcribe": pipeline.TRANSCRIBE_MODEL,
+    "intent": pipeline.INTENT_MODEL,
+    "retrieve": faq.EMBED_MODEL,
+    "reply": pipeline.REPLY_MODEL,
+    "tts": pipeline.TTS_MODEL,
+    "briefing": briefing.BRIEFING_MODEL,
+}
+
+
+def _current_model_filter() -> tuple[str, list[str]]:
+    """Parameterized SQL fragment restricting rows to (stage, requested_model)
+    pairs in CURRENT_MODEL_BY_STAGE. No string-interpolated model values."""
+    pairs = list(CURRENT_MODEL_BY_STAGE.items())
+    placeholders = ", ".join("(?, ?)" for _ in pairs)
+    params: list[str] = []
+    for stage, model in pairs:
+        params.extend([stage, model])
+    return f"AND (stage, requested_model) IN ({placeholders})", params
+
 
 _PER_CALL = """
 SELECT id, turn_count, outcome,
@@ -17,7 +45,7 @@ SELECT stage, served_model, COUNT(*) AS calls,
        SUM(prompt_tokens) AS in_tok, SUM(completion_tokens) AS out_tok,
        ROUND(SUM(cost_usd), 6) AS usd,
        ROUND(AVG(latency_ms))  AS avg_ms
-FROM llm_calls WHERE stage NOT IN ('warmup', 'sim_customer') {and_range}
+FROM llm_calls WHERE stage NOT IN ('warmup', 'sim_customer') {and_range} {current_filter}
 GROUP BY stage, served_model ORDER BY usd DESC
 """
 
@@ -26,13 +54,25 @@ SELECT stage, served_model,
        SUM(reasoning_tokens)  AS reasoning,
        SUM(completion_tokens) AS total_out,
        ROUND(100.0 * SUM(reasoning_tokens) / NULLIF(SUM(completion_tokens), 0), 1) AS pct
-FROM llm_calls WHERE stage NOT IN ('warmup', 'sim_customer') {and_range}
+FROM llm_calls WHERE stage NOT IN ('warmup', 'sim_customer') {and_range} {current_filter}
 GROUP BY stage, served_model ORDER BY reasoning DESC
 """
 
 _TOTALS = """
 SELECT COUNT(*) AS calls, COALESCE(SUM(total_cost_usd), 0) AS usd
 FROM calls {where}
+"""
+
+# call_id IS NOT NULL keeps this comparable to _TOTALS (which sums
+# calls.total_cost_usd, inherently call-scoped): without it, orphaned
+# llm_calls rows from ad-hoc/dev invocations with no call_id inflate the
+# "current" KPI total past the "all" total it's meant to be a filtered
+# subset of. _BY_STAGE/_REASONING_WASTE keep their pre-existing behavior
+# (no call_id filter) since that's unchanged from before this toggle existed.
+_CURRENT_TOTALS_USD = """
+SELECT COALESCE(ROUND(SUM(cost_usd), 6), 0) AS usd
+FROM llm_calls
+WHERE stage NOT IN ('warmup', 'sim_customer') AND call_id IS NOT NULL {and_range} {current_filter}
 """
 
 
@@ -168,11 +208,19 @@ def _range_bounds(col: str, start: str | None, end: str | None) -> tuple[list[st
     return conds, params
 
 
-def stats(start: str | None = None, end: str | None = None) -> dict:
+def stats(start: str | None = None, end: str | None = None, mode: str = "current") -> dict:
+    """mode: "current" (default) restricts by_stage/reasoning_waste/totals.usd
+    to each stage's currently-configured model (CURRENT_MODEL_BY_STAGE);
+    "all" removes that restriction, matching the pre-toggle behavior. Invalid
+    values normalize to "current". totals.calls and per_call are never
+    filtered by mode — a call's true count/list shouldn't depend on which
+    models happened to serve it."""
+    mode = mode if mode in ("current", "all") else "current"
     call_conds, call_params = _range_bounds("started_at", start, end)
     llm_conds, llm_params = _range_bounds("created_at", start, end)
     where_calls = ("WHERE " + " AND ".join(call_conds)) if call_conds else ""
     and_llm = (" AND " + " AND ".join(llm_conds)) if llm_conds else ""
+    current_sql, current_params = _current_model_filter() if mode == "current" else ("", [])
 
     with ledger._connect() as con:
         per_call = [
@@ -181,12 +229,24 @@ def stats(start: str | None = None, end: str | None = None) -> dict:
             ).fetchall()
         ]
         by_stage = [
-            dict(r) for r in con.execute(_BY_STAGE.format(and_range=and_llm), llm_params).fetchall()
+            dict(r) for r in con.execute(
+                _BY_STAGE.format(and_range=and_llm, current_filter=current_sql),
+                (*llm_params, *current_params),
+            ).fetchall()
         ]
         reasoning = [
-            dict(r) for r in con.execute(_REASONING_WASTE.format(and_range=and_llm), llm_params).fetchall()
+            dict(r) for r in con.execute(
+                _REASONING_WASTE.format(and_range=and_llm, current_filter=current_sql),
+                (*llm_params, *current_params),
+            ).fetchall()
         ]
         totals = dict(con.execute(_TOTALS.format(where=where_calls), call_params).fetchone())
+        if mode == "current":
+            row = con.execute(
+                _CURRENT_TOTALS_USD.format(and_range=and_llm, current_filter=current_sql),
+                (*llm_params, *current_params),
+            ).fetchone()
+            totals["usd"] = row["usd"] or 0.0
     totals["jpy"] = round((totals["usd"] or 0.0) * ledger.JPY_RATE, 2)
     return {
         "totals": totals,
@@ -195,4 +255,5 @@ def stats(start: str | None = None, end: str | None = None) -> dict:
         "reasoning_waste": reasoning,
         "jpy_rate": ledger.JPY_RATE,
         "range": {"start": start, "end": end},
+        "mode": mode,
     }

@@ -110,6 +110,16 @@ body {
 .stage-tts        { border-left-color: var(--s-tts); }        .stage-tts .badge        { color: var(--s-tts); }
 .stage-briefing   { border-left-color: var(--s-briefing); }   .stage-briefing .badge   { color: var(--s-briefing); }
 
+.trace-group { display: flex; flex-direction: column; gap: 6px; margin-bottom: 4px; }
+.trace-group-header {
+  font-size: 11px; font-weight: 800; text-transform: uppercase; letter-spacing: .06em;
+  color: var(--ink-dim);
+}
+.trace-turn-cards { display: flex; flex-wrap: wrap; gap: 8px; }
+.trace-turn-cards .trace-row { flex: 1 1 150px; min-width: 130px; }
+
+.trace-total-row .count { color: var(--ink-dim); font-size: 12px; margin-left: 6px; }
+
 /* ---- cost ---- */
 #costPanel { flex: 0 0 auto; align-items: stretch; }
 .cost-main { display: flex; align-items: baseline; gap: 16px; flex-wrap: wrap; }
@@ -180,6 +190,16 @@ body:has(#stats-app) { overflow: auto; }
 }
 .btn-small:hover { background: var(--accent); color: var(--bg); }
 
+.mode-toggle { display: flex; margin-left: auto; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+.mode-btn {
+  appearance: none; border: none; background: var(--panel); cursor: pointer;
+  color: var(--ink-dim); font: inherit; font-size: 13px; font-weight: 700;
+  padding: 5px 12px;
+}
+.mode-btn + .mode-btn { border-left: 1px solid var(--line); }
+.mode-btn:hover { color: var(--ink); }
+.mode-btn.active { background: var(--accent); color: var(--bg); }
+
 .kpi-row { display: grid; grid-template-columns: repeat(4, 1fr); gap: 16px; }
 .kpi { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 18px 20px; }
 .kpi-num { font-size: 46px; font-weight: 900; line-height: 1; font-variant-numeric: tabular-nums; }
@@ -231,10 +251,27 @@ body:has(#stats-app) { overflow: auto; }
 .detail-cols { display: grid; grid-template-columns: 1.3fr 1fr; gap: 16px; }
 @media (max-width: 1400px) { .detail-cols { grid-template-columns: 1fr; } }
 .sec { margin: 6px 0 10px; font-size: 13px; text-transform: uppercase; letter-spacing: .08em; color: var(--ink-dim); }
+.sec-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 10px; }
+.sec-row .sec { margin: 0; }
 .detail-transcript { display: flex; flex-direction: column; gap: 12px; max-height: 56vh; overflow-y: auto; padding-right: 6px; }
 .detail-transcript .bubble { font-size: 16px; max-width: 88%; flex: 0 0 auto; }
 .detail-trace { display: flex; flex-direction: column; gap: 8px; max-height: 56vh; overflow-y: auto; }
 
 .oc-card { background: #f6f7fb; color: #0b1020; border-radius: var(--radius); padding: 16px 18px; margin-bottom: 16px; }
 .oc-card h3 { margin: 0 0 10px; font-size: 15px; color: #334; border-bottom: 2px solid #dfe3ee; padding-bottom: 8px; }
+/* Foldable variant (calls.js uses <details class="oc-card">; simulate.js's
+   plain <div class="oc-card"><h3> above is unaffected — these rules only
+   match a <summary>, which only exists inside the <details> markup). */
+.oc-card summary {
+  cursor: pointer; list-style: none;
+  margin: 0 0 10px; font-size: 15px; font-weight: 700; color: #334;
+  border-bottom: 2px solid #dfe3ee; padding-bottom: 8px;
+}
+.oc-card summary::-webkit-details-marker { display: none; }
+.oc-card[open] summary { margin-bottom: 10px; }
+.oc-fold-arrow {
+  display: inline-block; font-size: 10px; margin-right: 8px;
+  color: #667; transition: transform .15s ease;
+}
+.oc-card[open] .oc-fold-arrow { transform: rotate(90deg); }
 .readonly-note { margin-top: 14px; font-size: 12px; color: var(--ink-dim); }

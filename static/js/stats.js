@@ -3,6 +3,9 @@
 
 const REFRESH_MS = 5000;
 const $ = (id) => document.getElementById(id);
+const $$ = (sel) => document.querySelectorAll(sel);
+
+let mode = "current"; // persists across auto-refresh polls
 
 const STAGE_COLORS = {
   guard: "var(--s-guard)", asr_intent: "var(--s-asr_intent)",
@@ -72,14 +75,20 @@ function renderPerCall(rows) {
     </tr>`).join("") || `<tr><td colspan="5" class="dim">データなし</td></tr>`;
 }
 
+function renderModeHints() {
+  const suffix = mode === "current" ? "（現在のモデルのみ）" : "（全モデル）";
+  $("byStage").closest(".panel").querySelector(".hint").textContent = "段階別・実測" + suffix;
+  $("reasoning").closest(".panel").querySelector(".hint").textContent = "出力に占める推論の割合" + suffix;
+}
+
 function statsUrl() {
   const start = $("rangeStart").value;
   const end = $("rangeEnd").value;
   const params = new URLSearchParams();
   if (start) params.set("start", start);
   if (end) params.set("end", end);
-  const qs = params.toString();
-  return qs ? `/api/stats?${qs}` : "/api/stats";
+  params.set("mode", mode);
+  return `/api/stats?${params.toString()}`;
 }
 
 async function load() {
@@ -108,5 +117,19 @@ $("rangeReset").addEventListener("click", () => {
   load();
 });
 
+$("modeToggle").addEventListener("click", (e) => {
+  const btn = e.target.closest(".mode-btn");
+  if (!btn || btn.classList.contains("active")) return;
+  mode = btn.dataset.mode;
+  $$(".mode-btn").forEach((b) => {
+    const on = b === btn;
+    b.classList.toggle("active", on);
+    b.setAttribute("aria-pressed", String(on));
+  });
+  renderModeHints();
+  load();
+});
+
+renderModeHints();
 load();
 setInterval(load, REFRESH_MS);
