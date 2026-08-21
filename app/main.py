@@ -249,14 +249,16 @@ async def operator_page(request: Request):
     """Serve the operator board at the clean /operator path (not
     /operator.html). Redirects to /login rather than the 401 the API routes
     use — this is the page a person actually navigates to first."""
-    if not auth.get_session_user(request.cookies.get(auth.COOKIE_NAME)):
+    # auth.AUTH_ENABLED is temporarily False (hackathon demo) — see app/auth.py.
+    if auth.AUTH_ENABLED and not auth.get_session_user(request.cookies.get(auth.COOKIE_NAME)):
         return RedirectResponse("/login?next=/operator")
     return FileResponse(STATIC_DIR / "pages" / "operator.html")
 
 
 @app.get("/settings")
 async def settings_page(request: Request):
-    if not auth.get_session_user(request.cookies.get(auth.COOKIE_NAME)):
+    # auth.AUTH_ENABLED is temporarily False (hackathon demo) — see app/auth.py.
+    if auth.AUTH_ENABLED and not auth.get_session_user(request.cookies.get(auth.COOKIE_NAME)):
         return RedirectResponse("/login?next=/settings")
     return FileResponse(STATIC_DIR / "pages" / "settings.html")
 

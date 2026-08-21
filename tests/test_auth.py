@@ -129,18 +129,30 @@ class _FakeRequest:
         self.cookies = cookies
 
 
-def test_require_auth_passes_with_valid_session(db):
+def test_require_auth_passes_with_valid_session(db, monkeypatch):
+    # AUTH_ENABLED is temporarily False for the hackathon demo (app/auth.py)
+    # — force it True here so this still exercises the real gating logic.
+    monkeypatch.setattr(auth, "AUTH_ENABLED", True)
     token = auth.create_session("tanaka")
     assert auth.require_auth(_FakeRequest({auth.COOKIE_NAME: token})) == "tanaka"
 
 
-def test_require_auth_rejects_missing_cookie(db):
+def test_require_auth_rejects_missing_cookie(db, monkeypatch):
+    monkeypatch.setattr(auth, "AUTH_ENABLED", True)
     with pytest.raises(HTTPException) as exc:
         auth.require_auth(_FakeRequest({}))
     assert exc.value.status_code == 401
 
 
-def test_require_auth_rejects_invalid_token(db):
+def test_require_auth_rejects_invalid_token(db, monkeypatch):
+    monkeypatch.setattr(auth, "AUTH_ENABLED", True)
     with pytest.raises(HTTPException) as exc:
         auth.require_auth(_FakeRequest({auth.COOKIE_NAME: "not-a-real-token"}))
     assert exc.value.status_code == 401
+
+
+def test_require_auth_is_a_no_op_while_disabled_for_the_demo(db, monkeypatch):
+    """AUTH_ENABLED = False (temporary, see app/auth.py) — require_auth() must
+    not block requests while it's off, regardless of session state."""
+    monkeypatch.setattr(auth, "AUTH_ENABLED", False)
+    assert auth.require_auth(_FakeRequest({})) == "dev"

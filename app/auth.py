@@ -34,6 +34,14 @@ COOKIE_NAME = "tsunagi_session"
 MIN_PASSWORD_LEN = 4
 _PBKDF2_ITERATIONS = 200_000
 
+# TEMPORARY: login/registration gating disabled for local hackathon demo work.
+# require_auth() below becomes a no-op and app/main.py's /operator + /settings
+# page routes skip their redirect-to-/login check while this is False — see
+# both call sites. Nothing else changed: /login, /register, and all account
+# logic still work normally if visited directly. Flip back to True before
+# this instance is ever reachable from the public internet (see DEPLOY.md).
+AUTH_ENABLED = False
+
 # token -> username. Per-process, dies on restart — logging back in is cheap.
 _SESSIONS: dict[str, str] = {}
 
@@ -118,6 +126,8 @@ def require_auth(request: Request) -> str:
     """Dependency for API routes: 401 on a missing/invalid session. Page
     routes (/operator, /settings) don't use this — they check
     get_session_user() directly so they can redirect to /login instead."""
+    if not AUTH_ENABLED:  # see AUTH_ENABLED above
+        return "dev"
     username = get_session_user(request.cookies.get(COOKIE_NAME))
     if not username:
         raise HTTPException(status_code=401, detail="Unauthorized")
