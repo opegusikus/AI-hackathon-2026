@@ -149,3 +149,25 @@ def test_twilio_hangup_after_reprompts_still_returns_twiml_and_ticket(db, monkey
 def test_twilio_finish_call_swallows_unexpected_briefing_errors(db, monkeypatch):
     monkeypatch.setattr(briefing, "generate", _boom)
     telephony._finish_call("CA_whatever")  # must not raise mid-TwiML
+
+
+def _fake_llm_returning(content):
+    resp = SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=content))])
+    return lambda *a, **k: (resp, None)
+
+
+@pytest.mark.parametrize("content", [
+    None, "", "   ", "申し訳ありませんが要約できません", "{not json", "[1, 2]",
+    '{"summary": null, "caller_name": null, "callback_phone": null}',
+])
+def test_empty_or_unparseable_answer_degrades_and_is_not_archived(db, monkeypatch, content):
+    monkeypatch.setattr(briefing, "call_llm", _fake_llm_returning(content))
+    call_id = _seed_call()  # no name/phone: a blank "ok" card would be auto-archived
+
+    brief = briefing.generate(call_id)
+
+    assert brief["status"] == "degraded" and brief["ai_failed"] is True
+    assert brief["summary"]
+    assert _brief_row(call_id)["ai_failed"] == 1
+    assert _call_row(call_id)["review_status"] == "new"
+    assert call_id in {r["id"] for r in analytics.operator_board()["new"]}

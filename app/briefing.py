@@ -275,10 +275,12 @@ def _ai_brief(call_id: str, turns, caller_blob: str) -> dict:
         max_tokens=800,
     )
     text = resp.choices[0].message.content or ""
-    try:
-        data = _extract_json(text)
-    except (ValueError, json.JSONDecodeError):
-        data = {}
+    # An empty or unparseable answer is a failure, not a blank card: a blank
+    # card has no name/phone and would be auto-archived off the board. Raising
+    # here sends generate() down the degraded (ai_failed) path instead.
+    data = _extract_json(text)  # raises ValueError/JSONDecodeError
+    if not isinstance(data, dict) or not _sanitize_text(data.get("summary"), 300):
+        raise ValueError("briefing response has no usable summary")
 
     urgency = _validate_urgency(data.get("urgency"))
     if urgency != "high" and _has_urgent_keywords(caller_blob):
