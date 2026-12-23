@@ -45,6 +45,7 @@ CREATE TABLE IF NOT EXISTS llm_calls (
     status             INTEGER,              -- HTTP status
     attempt            INTEGER DEFAULT 1,    -- 2 = failover retry
     error              TEXT,
+    rescued            INTEGER NOT NULL DEFAULT 0, -- 1 = failed, but the fallback attempt succeeded
     created_at         TEXT NOT NULL
 );
 

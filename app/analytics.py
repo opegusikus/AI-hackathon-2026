@@ -45,7 +45,11 @@ def recent_error_count(minutes: int = 5) -> int:
     and sim_customer is the AI-test harness, not a real caller. Counting
     those would falsely block real customers from starting a call. Cheap —
     reads what call_llm() already writes on every attempt (including
-    failures), no extra live probe request that could itself hang."""
+    failures), no extra live probe request that could itself hang.
+
+    Failed attempts that a fallback then rescued (rescued = 1) are excluded:
+    the call they belonged to succeeded, so they say nothing about whether a
+    new caller can be served. They stay in llm_calls for cost honesty."""
     with ledger._connect() as con:
         row = con.execute(
             # ledger._utcnow() stores 'T'-separated ISO timestamps
@@ -55,7 +59,8 @@ def recent_error_count(minutes: int = 5) -> int:
             # row compares as "newer" than any threshold, no matter how old
             # it actually is) — strftime with a matching 'T' format avoids it.
             "SELECT COUNT(*) AS n FROM llm_calls "
-            "WHERE error IS NOT NULL AND stage NOT IN ('warmup', 'sim_customer') "
+            "WHERE error IS NOT NULL AND rescued = 0 "
+            "AND stage NOT IN ('warmup', 'sim_customer') "
             "AND created_at > strftime('%Y-%m-%dT%H:%M:%S', 'now', ?)",
             (f"-{int(minutes)} minutes",),
         ).fetchone()

@@ -99,8 +99,9 @@ def _derive_format(filename: str | None, content_type: str | None) -> str:
 
 
 # 3+ failed llm_calls rows in the last 5 minutes -> treat OrcaRouter as
-# degraded. One isolated failure (primary attempt failing while the fallback
-# still succeeds) shouldn't trip this; a real outage produces a burst.
+# degraded. A primary attempt the fallback rescued doesn't count at all (see
+# analytics.recent_error_count), so a single-provider outage the cross-provider
+# fallbacks absorb keeps accepting calls; a real outage produces a burst.
 DEGRADED_ERROR_THRESHOLD = 3
 DEGRADED_WINDOW_MINUTES = 5
 

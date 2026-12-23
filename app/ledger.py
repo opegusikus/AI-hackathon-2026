@@ -43,6 +43,9 @@ def init_db(path) -> None:
             con.execute("ALTER TABLE briefings ADD COLUMN notes TEXT")
         if "flagged" not in brief_cols:
             con.execute("ALTER TABLE briefings ADD COLUMN flagged INTEGER NOT NULL DEFAULT 0")
+        llm_cols = {r["name"] for r in con.execute("PRAGMA table_info(llm_calls)")}
+        if "rescued" not in llm_cols:
+            con.execute("ALTER TABLE llm_calls ADD COLUMN rescued INTEGER NOT NULL DEFAULT 0")
 
 
 def _connect() -> sqlite3.Connection:
@@ -234,6 +237,15 @@ def log_llm_call(**fields) -> int:
             values,
         )
         return cur.lastrowid
+
+
+def mark_rescued(row_id: int) -> None:
+    """Flag a failed llm_calls row whose fallback attempt then succeeded. The
+    row (and its error text) stays for cost/audit honesty; the flag only keeps
+    it out of the health gate (analytics.recent_error_count), since the turn
+    it belonged to did not actually fail."""
+    with _connect() as con:
+        con.execute("UPDATE llm_calls SET rescued = 1 WHERE id = ?", (row_id,))
 
 
 def get_turns(call_id: str) -> list:

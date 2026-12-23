@@ -198,3 +198,56 @@ def test_clean_transcript_strips_control_tokens_and_json_wrappers():
     assert pipeline._clean_transcript("<|im_sep|>") == ""
     assert pipeline._clean_transcript(None) == ""
     assert pipeline._clean_transcript(" 午後3時 ") == "午後3時"
+
+
+# --- the /api/call health gate during a rescued outage -----------------------
+# The handlers are called directly (no TestClient) so this needs no httpx.
+
+def _create_call():
+    from app import main
+    return asyncio.run(main.create_call())
+
+
+def test_rescued_google_outage_keeps_api_call_accepting(env):
+    """Every Google primary 503s on every turn, but the fallbacks rescue each
+    one. Those failed attempts must stay in the ledger (cost honesty) without
+    flipping the degraded gate, or new callers get turned away mid-outage."""
+    from app import analytics, main
+    env(google_down=True)
+    call_ids = [_run_turn()[0] for _ in range(3)]  # 9 failed primary attempts
+
+    with ledger._connect() as con:
+        rows = con.execute(
+            "SELECT rescued FROM llm_calls WHERE error IS NOT NULL AND call_id IN (?, ?, ?)",
+            call_ids,
+        ).fetchall()
+    assert len(rows) == 9 and all(r["rescued"] == 1 for r in rows)
+
+    assert analytics.recent_error_count(main.DEGRADED_WINDOW_MINUTES) == 0
+    assert asyncio.run(main.health())["status"] == "ok"
+    created = _create_call()
+    assert isinstance(created, dict) and created["call_id"]
+
+
+def test_unrescued_failures_still_trip_the_gate(tmp_path, monkeypatch):
+    """When the fallbacks fail too, the turn really failed — those errors
+    must still count and /api/call must refuse new callers."""
+    from app import main
+    ledger.init_db(tmp_path / "down.db")
+    monkeypatch.setattr(faq, "_VECTORS", [])
+    monkeypatch.setattr(llm, "MODEL_OVERRIDE", {})
+
+    def down(**kw):
+        raise Upstream503("everything is down")
+    client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=down)),
+                             audio=SimpleNamespace(speech=SimpleNamespace(create=down)))
+    monkeypatch.setattr(llm, "_client", client)
+
+    call_id, result = _run_turn()
+    assert result["intent"] == "error"
+    with ledger._connect() as con:
+        assert con.execute("SELECT COUNT(*) AS n FROM llm_calls WHERE error IS NOT NULL "
+                           "AND rescued = 1").fetchone()["n"] == 0
+
+    created = _create_call()
+    assert getattr(created, "status_code", None) == 503
