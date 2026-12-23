@@ -67,6 +67,7 @@ CREATE TABLE IF NOT EXISTS briefings (
     urgency        TEXT,                      -- high|normal|low|none (none = no caller data)
     notes          TEXT,                      -- caveats/contradictions/ambiguities, not a scripted reply
     flagged        INTEGER NOT NULL DEFAULT 0, -- guard.screen() BLOCK on the full transcript (briefing.py)
+    ai_failed      INTEGER NOT NULL DEFAULT 0, -- briefing LLM failed; degraded card built without AI (briefing.py)
     created_at     TEXT NOT NULL
 );
 

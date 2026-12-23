@@ -215,7 +215,10 @@ async def _process_and_store(call_id: str, recording_url: str, turn_index: int) 
 def _finish_call(call_id: str) -> None:
     _PENDING.pop(call_id, None)
     _NO_INPUT_STREAK.pop(call_id, None)
-    briefing.generate(call_id)
+    try:
+        briefing.generate(call_id)
+    except Exception as e:  # noqa: BLE001 — never break the TwiML response mid-call
+        print(f"[telephony] briefing failed for call {call_id}: {type(e).__name__}: {e}", flush=True)
 
 
 # --- routes -----------------------------------------------------------------
