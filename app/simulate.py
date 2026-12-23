@@ -151,7 +151,7 @@ _PERSONA_SYSTEM = (
 )
 
 
-def _customer_turn(scenario_key: str, history: list[dict]) -> tuple[str, bool]:
+def _customer_turn(scenario_key: str, history: list[dict], call_id: str | None = None) -> tuple[str, bool]:
     """history: [{"role": "customer"|"agent", "text": str}, ...] -> (text, done)"""
     goal = SCENARIOS[scenario_key]["goal"]
     messages = [{"role": "system", "content": _PERSONA_SYSTEM.format(goal=goal)}]
@@ -161,18 +161,20 @@ def _customer_turn(scenario_key: str, history: list[dict]) -> tuple[str, bool]:
     if not history:
         messages.append({"role": "user", "content": "（電話がつながりました。話し始めてください）"})
 
-    resp, _trace = call_llm("sim_customer", CUSTOMER_MODEL, messages=messages, max_tokens=200)
+    resp, _trace = call_llm(
+        "sim_customer", CUSTOMER_MODEL, call_id=call_id, messages=messages, max_tokens=200,
+    )
     text = (resp.choices[0].message.content or "").strip()
     done = "[END]" in text
     text = text.replace("[END]", "").strip()
     return text, done
 
 
-def _tts(text: str) -> bytes:
+def _tts(text: str, call_id: str | None = None) -> bytes:
     """Synthesize `text` to WAV bytes via the same OrcaRouter TTS the main pipeline uses."""
     resp, _trace = call_llm(
         "sim_tts", CUSTOMER_TTS_MODEL,
-        endpoint="speech",
+        call_id=call_id, endpoint="speech",
         input=text, voice=CUSTOMER_TTS_VOICE, response_format="wav",
     )
     return resp.content
@@ -195,7 +197,7 @@ async def run_scenario(scenario_key: str, on_progress=None) -> dict:
         on_progress(call_id, turns)
 
     for turn_num in range(MAX_TURNS):
-        customer_text, done = await asyncio.to_thread(_customer_turn, scenario_key, history)
+        customer_text, done = await asyncio.to_thread(_customer_turn, scenario_key, history, call_id)
         if not customer_text:
             break
         if turn_num == 0:
@@ -205,7 +207,7 @@ async def run_scenario(scenario_key: str, on_progress=None) -> dict:
             done = False
         history.append({"role": "customer", "text": customer_text})
 
-        audio = await asyncio.to_thread(_tts, customer_text)
+        audio = await asyncio.to_thread(_tts, customer_text, call_id)
         result = await pipeline.process_turn(call_id, audio, audio_format="wav")
 
         history.append({"role": "agent", "text": result["reply_text"]})
