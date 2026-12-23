@@ -28,6 +28,11 @@ function renderKpis(d) {
   $("kpiYen").textContent = "¥" + (t.jpy || 0).toFixed(2);
   $("kpiUsd").textContent = "$" + (t.usd || 0).toFixed(6);
   $("kpiPerCall").textContent = "¥" + (calls ? (t.jpy || 0) / calls : 0).toFixed(3);
+  // AI-test runs are real spend but not real calls: shown apart, never in the KPIs above.
+  const s = d.simulation || {};
+  $("simTotal").textContent =
+    `AIテスト（シミュレーション）は上記に含みません: ${(s.calls || 0).toLocaleString()} 件 / ` +
+    `¥${(s.jpy || 0).toFixed(2)} ($${(s.usd || 0).toFixed(6)})`;
 }
 
 function renderByStage(rows) {

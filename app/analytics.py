@@ -5,6 +5,21 @@ the demo page. SQL mirrors 02_DATA_MODEL.md.
 
 from app import ledger
 
+# AI-test traffic (app/simulate.py) must never count as real calls. It shows
+# up two ways: the simulator's own stages (the fake customer's LLM and TTS),
+# and every real pipeline stage it drives on a call opened with
+# channel='simulation'. warmup is boot-time noise, excluded for the same
+# reason. These fragments are shared by the dashboard and the health gate.
+_SIM_STAGES = ("sim_customer", "sim_tts")
+_EXCLUDED_STAGES = ("warmup",) + _SIM_STAGES
+_STAGES_SQL = ", ".join(f"'{s}'" for s in _EXCLUDED_STAGES)
+_SIM_CALL_IDS = "SELECT id FROM calls WHERE channel = 'simulation'"
+_REAL_LLM_ROWS = (
+    f"stage NOT IN ({_STAGES_SQL}) "
+    f"AND (call_id IS NULL OR call_id NOT IN ({_SIM_CALL_IDS}))"
+)
+_REAL_CALLS = "channel IS NOT 'simulation'"
+
 _PER_CALL = """
 SELECT id, turn_count, outcome,
        ROUND(total_cost_usd, 6)         AS usd,
@@ -17,7 +32,7 @@ SELECT stage, served_model, COUNT(*) AS calls,
        SUM(prompt_tokens) AS in_tok, SUM(completion_tokens) AS out_tok,
        ROUND(SUM(cost_usd), 6) AS usd,
        ROUND(AVG(latency_ms))  AS avg_ms
-FROM llm_calls WHERE stage NOT IN ('warmup', 'sim_customer') {and_range}
+FROM llm_calls WHERE {real} {and_range}
 GROUP BY stage, served_model ORDER BY usd DESC
 """
 
@@ -26,7 +41,7 @@ SELECT stage, served_model,
        SUM(reasoning_tokens)  AS reasoning,
        SUM(completion_tokens) AS total_out,
        ROUND(100.0 * SUM(reasoning_tokens) / NULLIF(SUM(completion_tokens), 0), 1) AS pct
-FROM llm_calls WHERE stage NOT IN ('warmup', 'sim_customer') {and_range}
+FROM llm_calls WHERE {real} {and_range}
 GROUP BY stage, served_model ORDER BY reasoning DESC
 """
 
@@ -35,14 +50,25 @@ SELECT COUNT(*) AS calls, COALESCE(SUM(total_cost_usd), 0) AS usd
 FROM calls {where}
 """
 
+# Simulation spend is real money, so it stays visible, just not mixed into the
+# per-call numbers above. Costs are summed from llm_calls rather than
+# calls.total_cost_usd so the simulator's own stages are always included.
+_SIM_TOTALS = f"""
+SELECT (SELECT COUNT(*) FROM calls WHERE channel = 'simulation' {{and_calls}}) AS calls,
+       (SELECT COALESCE(SUM(cost_usd), 0) FROM llm_calls
+         WHERE (stage IN ({", ".join(f"'{s}'" for s in _SIM_STAGES)})
+                OR call_id IN ({_SIM_CALL_IDS})) {{and_llm}}) AS usd
+"""
+
 
 def recent_error_count(minutes: int = 5) -> int:
-    """Failed llm_calls rows in the last N minutes, EXCLUDING warmup/
-    sim_customer — same exclusion as the cost dashboard queries above, for a
+    """Failed llm_calls rows in the last N minutes, EXCLUDING warmup and all
+    simulation traffic (sim_* stages and any stage of a channel='simulation'
+    call) — same exclusion as the cost dashboard queries above, for a
     different reason here: warmup runs on every server restart (a dev doing
     several restarts in a row during iteration generates a burst of boot-time
     noise that has nothing to do with whether the LIVE pipeline is healthy),
-    and sim_customer is the AI-test harness, not a real caller. Counting
+    and simulation rows are the AI-test harness, not a real caller. Counting
     those would falsely block real customers from starting a call. Cheap —
     reads what call_llm() already writes on every attempt (including
     failures), no extra live probe request that could itself hang.
@@ -59,8 +85,7 @@ def recent_error_count(minutes: int = 5) -> int:
             # row compares as "newer" than any threshold, no matter how old
             # it actually is) — strftime with a matching 'T' format avoids it.
             "SELECT COUNT(*) AS n FROM llm_calls "
-            "WHERE error IS NOT NULL AND rescued = 0 "
-            "AND stage NOT IN ('warmup', 'sim_customer') "
+            f"WHERE error IS NOT NULL AND rescued = 0 AND {_REAL_LLM_ROWS} "
             "AND created_at > strftime('%Y-%m-%dT%H:%M:%S', 'now', ?)",
             (f"-{int(minutes)} minutes",),
         ).fetchone()
@@ -176,7 +201,8 @@ def _range_bounds(col: str, start: str | None, end: str | None) -> tuple[list[st
 def stats(start: str | None = None, end: str | None = None) -> dict:
     call_conds, call_params = _range_bounds("started_at", start, end)
     llm_conds, llm_params = _range_bounds("created_at", start, end)
-    where_calls = ("WHERE " + " AND ".join(call_conds)) if call_conds else ""
+    where_calls = "WHERE " + " AND ".join([_REAL_CALLS, *call_conds])
+    and_calls = "".join(f" AND {c}" for c in call_conds)
     and_llm = (" AND " + " AND ".join(llm_conds)) if llm_conds else ""
 
     with ledger._connect() as con:
@@ -186,15 +212,22 @@ def stats(start: str | None = None, end: str | None = None) -> dict:
             ).fetchall()
         ]
         by_stage = [
-            dict(r) for r in con.execute(_BY_STAGE.format(and_range=and_llm), llm_params).fetchall()
+            dict(r) for r in con.execute(_BY_STAGE.format(real=_REAL_LLM_ROWS, and_range=and_llm), llm_params).fetchall()
         ]
         reasoning = [
-            dict(r) for r in con.execute(_REASONING_WASTE.format(and_range=and_llm), llm_params).fetchall()
+            dict(r) for r in con.execute(_REASONING_WASTE.format(real=_REAL_LLM_ROWS, and_range=and_llm), llm_params).fetchall()
         ]
         totals = dict(con.execute(_TOTALS.format(where=where_calls), call_params).fetchone())
+        simulation = dict(con.execute(
+            _SIM_TOTALS.format(and_calls=and_calls, and_llm=and_llm),
+            (*call_params, *llm_params),
+        ).fetchone())
     totals["jpy"] = round((totals["usd"] or 0.0) * ledger.JPY_RATE, 2)
+    simulation["usd"] = round(simulation["usd"] or 0.0, 6)
+    simulation["jpy"] = round(simulation["usd"] * ledger.JPY_RATE, 2)
     return {
         "totals": totals,
+        "simulation": simulation,
         "per_call": per_call,
         "by_stage": by_stage,
         "reasoning_waste": reasoning,
