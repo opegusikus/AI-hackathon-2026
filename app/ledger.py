@@ -38,14 +38,14 @@ def init_db(path) -> None:
             con.execute("ALTER TABLE calls ADD COLUMN review_status TEXT NOT NULL DEFAULT 'new'")
         if "category" not in cols:
             con.execute("ALTER TABLE calls ADD COLUMN category TEXT")
+        llm_cols = {r["name"] for r in con.execute("PRAGMA table_info(llm_calls)")}
+        if "rescued" not in llm_cols:
+            con.execute("ALTER TABLE llm_calls ADD COLUMN rescued INTEGER NOT NULL DEFAULT 0")
         brief_cols = {r["name"] for r in con.execute("PRAGMA table_info(briefings)")}
         if "notes" not in brief_cols:
             con.execute("ALTER TABLE briefings ADD COLUMN notes TEXT")
         if "flagged" not in brief_cols:
             con.execute("ALTER TABLE briefings ADD COLUMN flagged INTEGER NOT NULL DEFAULT 0")
-        llm_cols = {r["name"] for r in con.execute("PRAGMA table_info(llm_calls)")}
-        if "rescued" not in llm_cols:
-            con.execute("ALTER TABLE llm_calls ADD COLUMN rescued INTEGER NOT NULL DEFAULT 0")
 
 
 def _connect() -> sqlite3.Connection:
