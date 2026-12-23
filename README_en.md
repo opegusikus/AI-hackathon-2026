@@ -60,7 +60,7 @@ flowchart LR
 | `tts` | `openai/gpt-4o-mini-tts` | Speech out (Gemini TTS is unavailable via OrcaRouter) |
 | `briefing` | `anthropic/claude-sonnet-5` | Once per call — quality where it counts, for the operator card |
 
-Failover: the reply stage retries once on `google/gemini-3.6-flash`.
+Failover: each conversational stage retries once on a **different provider**, so a Google upstream outage doesn't drop the turn — `transcribe` → `openai/gpt-audio-1.5` (text-only output), `intent` → `qwen/qwen3.7-flash`, `reply` → `openai/gpt-4o-mini`.
 
 ## Measured cost (実測)
 

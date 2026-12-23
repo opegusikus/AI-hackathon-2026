@@ -28,16 +28,37 @@ from app.llm import call_llm
 #   transcribe: gemini-2.5-flash — genuinely accurate on real voice (flash-lite
 #               mis-hears; no dedicated STT exists on OrcaRouter). ~$0.0003/turn.
 #   intent:     flash-lite on the TEXT — cheap classification, no audio, no bias.
+# Every conversational stage's fallback is on a DIFFERENT provider from its
+# primary: a Google upstream outage (seen for real — all three gemini models
+# 503'd through OrcaRouter while qwen/OpenAI/Claude were fine) used to kill
+# every turn, because the old same-provider fallbacks failed with it.
 TRANSCRIBE_MODEL = "google/gemini-2.5-flash"
-TRANSCRIBE_FALLBACK = "google/gemini-2.5-flash-lite"
+# The only non-Google audio-input chat model on OrcaRouter, and BEST-EFFORT:
+#  - it returns empty content unless asked for text-only output (modalities);
+#  - with the Japanese TRANSCRIBE_INSTRUCTION it came back empty most of the
+#    time; a short English system prompt + audio-only user turn was the most
+#    reliable shape probed (5/8 non-empty across two clips, the rest empty);
+#  - it often wraps the text as {"transcript": "..."} or prefixes '<|im_sep|>'
+#    (both undone in _clean_transcript).
+# An empty result lands on the ask-to-repeat path, not the error path.
+TRANSCRIBE_FALLBACK = "openai/gpt-audio-1.5"
+TRANSCRIBE_FALLBACK_KWARGS = {"modalities": ["text"], "temperature": 0}
+TRANSCRIBE_FALLBACK_INSTRUCTION = (
+    "You are a speech-to-text engine. Output only the verbatim transcript of "
+    "the user's audio, in the spoken language. No JSON, no quotes."
+)
 TRANSCRIBE_MAX_TOKENS = 900   # must clear ~290 reasoning tokens + the transcript
 INTENT_MODEL = "google/gemini-2.5-flash-lite"
+# Same as the guard model; reasoning off (works on qwen, unlike gemini).
+INTENT_FALLBACK = "qwen/qwen3.7-flash"
+INTENT_FALLBACK_KWARGS = {"reasoning_effort": "minimal"}
 # Reply default is flash-lite: clean, ~1.6s, zero reasoning — no truncation leak,
 # and it embodies the criterion-#6 "cheapest model that's good enough" thesis.
-# gemini-3.6-flash stays wired as the failover model AND is the "before" tier in
-# the T-08 cost A/B (its heavy reasoning is the waste that slide exists to show).
+# gemini-3.6-flash is the "before" tier in the T-08 cost A/B (its heavy
+# reasoning is the waste that slide exists to show). The failover is
+# gpt-4o-mini: another provider, no reasoning, ~1.5x flash-lite's list price.
 REPLY_MODEL = "google/gemini-2.5-flash-lite"
-REPLY_FALLBACK = "google/gemini-3.6-flash"
+REPLY_FALLBACK = "openai/gpt-4o-mini"
 REPLY_QUALITY_MODEL = "google/gemini-3.6-flash"  # for the T-08 experiment / future low-confidence escalation
 REPLY_MAX_TOKENS = 512
 # TTS: openai/gpt-4o-mini-tts is PRIMARY. Gemini TTS returns 500 not-implemented
@@ -424,6 +445,25 @@ def _looks_like_timestamps(text: str) -> bool:
     return len(remainder) <= 4
 
 
+_SPECIAL_TOKEN = re.compile(r"<\|[a-z_]+\|>")
+# Quotes optional: a live probe returned '{"お電話つながっておりますでしょうか。}'.
+_JSON_WRAPPED = re.compile(r'^\{\s*(?:"(?:transcript|transcription|text)"\s*:\s*)?"?(.*?)"?\s*\}$', re.DOTALL)
+
+
+def _clean_transcript(text) -> str:
+    """Undo the gpt-audio fallback's output quirks so they never reach the
+    caller-facing text or the DB: a leaked '<|im_sep|>' control token, and the
+    transcript wrapped as {"transcript": "..."} despite being told not to."""
+    t = _SPECIAL_TOKEN.sub("", text or "").strip()
+    m = _JSON_WRAPPED.match(t)
+    if m:
+        try:
+            t = json.loads(f'"{m.group(1)}"')
+        except json.JSONDecodeError:
+            t = m.group(1)
+    return t.strip()
+
+
 def _extract_json(text: str) -> dict:
     """Parse a JSON object out of a model reply, tolerating markdown fences and
     surrounding prose."""
@@ -446,16 +486,24 @@ def _extract_json(text: str) -> dict:
 async def _transcribe(call_id, turn_index, audio_b64, audio_format, traces) -> str:
     """Audio -> faithful transcript text, using the accurate model. No intent
     classification here (that biases the transcript toward the menu)."""
-    content = [
-        {"type": "text", "text": TRANSCRIBE_INSTRUCTION},
-        {"type": "input_audio", "input_audio": {"data": audio_b64, "format": audio_format}},
-    ]
+    audio_part = {"type": "input_audio", "input_audio": {"data": audio_b64, "format": audio_format}}
+    content = [{"type": "text", "text": TRANSCRIBE_INSTRUCTION}, audio_part]
+    # The cross-provider fallback needs its own request shape (see the
+    # TRANSCRIBE_FALLBACK comment); messages here overrides the primary's.
+    fallback_kwargs = {
+        **TRANSCRIBE_FALLBACK_KWARGS,
+        "messages": [
+            {"role": "system", "content": TRANSCRIBE_FALLBACK_INSTRUCTION},
+            {"role": "user", "content": [audio_part]},
+        ],
+    }
     # NB: gemini-2.5-flash reasons ~260-290 tokens even for plain transcription,
     # so the budget must clear that or the transcript truncates mid-sentence —
     # which silently cuts phone numbers in half. Same trap as the reply stage.
     resp, trace = await asyncio.to_thread(
         call_llm, "transcribe", TRANSCRIBE_MODEL,
         call_id=call_id, turn_index=turn_index, fallback_model=TRANSCRIBE_FALLBACK,
+        fallback_kwargs=fallback_kwargs,
         messages=[{"role": "user", "content": content}], max_tokens=TRANSCRIBE_MAX_TOKENS,
     )
     traces.append(trace)
@@ -463,11 +511,12 @@ async def _transcribe(call_id, turn_index, audio_b64, audio_format, traces) -> s
         resp, trace = await asyncio.to_thread(
             call_llm, "transcribe", TRANSCRIBE_MODEL,
             call_id=call_id, turn_index=turn_index, fallback_model=TRANSCRIBE_FALLBACK,
+            fallback_kwargs=fallback_kwargs,
             messages=[{"role": "user", "content": content}],
             max_tokens=TRANSCRIBE_MAX_TOKENS * 2,
         )
         traces.append(trace)
-    return (resp.choices[0].message.content or "").strip()
+    return _clean_transcript(resp.choices[0].message.content)
 
 
 async def _classify(call_id, turn_index, transcript, traces) -> dict:
@@ -478,6 +527,7 @@ async def _classify(call_id, turn_index, transcript, traces) -> dict:
         resp, trace = await asyncio.to_thread(
             call_llm, "intent", INTENT_MODEL,
             call_id=call_id, turn_index=turn_index,
+            fallback_model=INTENT_FALLBACK, fallback_kwargs=INTENT_FALLBACK_KWARGS,
             messages=[{"role": "user", "content": f"{instruction}\n\n発話:「{transcript}」"}],
             max_tokens=150,
         )

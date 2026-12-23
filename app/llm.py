@@ -90,7 +90,8 @@ def compute_cost(requested_model, served_model, prompt_tokens, completion_tokens
 
 
 def _attempt(client, endpoint, stage, model, attempt, call_id, turn_index, openai_kwargs):
-    """Run one request, log exactly one ledger row, return (response, trace, error)."""
+    """Run one request, log exactly one ledger row, return
+    (response, trace, error, ledger_row_id)."""
     t0 = time.perf_counter()
     response = None
     usage = None
@@ -126,7 +127,7 @@ def _attempt(client, endpoint, stage, model, attempt, call_id, turn_index, opena
         prompt_tokens = len(openai_kwargs.get("input", "") or "")
     cost_usd = compute_cost(model, served_model, prompt_tokens, completion_tokens)
 
-    ledger.log_llm_call(
+    row_id = ledger.log_llm_call(
         call_id=call_id, turn_index=turn_index, stage=stage,
         requested_model=model, served_model=served_model,
         prompt_tokens=prompt_tokens, completion_tokens=completion_tokens,
@@ -150,16 +151,19 @@ def _attempt(client, endpoint, stage, model, attempt, call_id, turn_index, opena
         "error": error,
         "finish_reason": finish_reason,
     }
-    return response, trace, error
+    return response, trace, error, row_id
 
 
 def call_llm(stage, model, *, call_id=None, turn_index=None, fallback_model=None,
-             client=None, endpoint="chat", **openai_kwargs):
+             fallback_kwargs=None, client=None, endpoint="chat", **openai_kwargs):
     """Wrap a single LLM interaction.
 
     stage         : ledger stage label (guard|asr_intent|retrieve|reply|tts|briefing)
     model         : requested model id, e.g. 'google/gemini-2.5-flash-lite'
     fallback_model: retried once as attempt=2 if the first attempt errors
+    fallback_kwargs: extra/overriding SDK kwargs for the fallback attempt only —
+                    needed when the fallback is a different provider whose
+                    request shape differs (e.g. gpt-audio needs modalities=['text'])
     endpoint      : 'chat' (default) or 'embeddings'
     **openai_kwargs: forwarded to the OpenAI SDK call (messages=, input=, ...)
 
@@ -170,17 +174,22 @@ def call_llm(stage, model, *, call_id=None, turn_index=None, fallback_model=None
     client = client or get_client()
     model = MODEL_OVERRIDE.get(stage, model)  # T-08 experiment hook (no-op normally)
 
-    response, trace, error = _attempt(
+    response, trace, error, row_id = _attempt(
         client, endpoint, stage, model, 1, call_id, turn_index, openai_kwargs
     )
     if error is None:
         return response, trace
 
     if fallback_model:
-        response2, trace2, error2 = _attempt(
-            client, endpoint, stage, fallback_model, 2, call_id, turn_index, openai_kwargs
+        response2, trace2, error2, _row_id2 = _attempt(
+            client, endpoint, stage, fallback_model, 2, call_id, turn_index,
+            {**openai_kwargs, **(fallback_kwargs or {})},
         )
         if error2 is None:
+            # The stage succeeded, so attempt 1 must not count as an outage
+            # signal (it would trip the /api/call degraded gate during e.g. a
+            # Google outage the cross-provider fallback is fully absorbing).
+            ledger.mark_rescued(row_id)
             return response2, trace2
         raise RuntimeError(f"call_llm failed on both attempts: {error} | {error2}")
 
