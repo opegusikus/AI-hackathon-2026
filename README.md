@@ -59,7 +59,7 @@ flowchart LR
 | `tts` | `openai/gpt-4o-mini-tts` | 音声出力(Gemini TTSはOrcaRouter経由で利用不可) |
 | `briefing` | `anthropic/claude-sonnet-5` | 通話ごとに1回 — 品質が効く箇所に。引き継ぎカード生成 |
 
-フェイルオーバー: reply段階は`google/gemini-3.6-flash`で、transcribe段階は`google/gemini-2.5-flash-lite`で、それぞれ一度だけ再試行します。
+フェイルオーバー: 会話系の各段階は**別プロバイダー**のモデルで一度だけ再試行します(Googleの上流障害でもターンが落ちないように)。transcribeは`openai/gpt-audio-1.5`(テキスト出力のみ)、intentは`qwen/qwen3.7-flash`、replyは`openai/gpt-4o-mini`です。
 
 ## 実測コスト
 

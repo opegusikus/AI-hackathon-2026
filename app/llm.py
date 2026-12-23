@@ -154,12 +154,15 @@ def _attempt(client, endpoint, stage, model, attempt, call_id, turn_index, opena
 
 
 def call_llm(stage, model, *, call_id=None, turn_index=None, fallback_model=None,
-             client=None, endpoint="chat", **openai_kwargs):
+             fallback_kwargs=None, client=None, endpoint="chat", **openai_kwargs):
     """Wrap a single LLM interaction.
 
     stage         : ledger stage label (guard|asr_intent|retrieve|reply|tts|briefing)
     model         : requested model id, e.g. 'google/gemini-2.5-flash-lite'
     fallback_model: retried once as attempt=2 if the first attempt errors
+    fallback_kwargs: extra/overriding SDK kwargs for the fallback attempt only —
+                    needed when the fallback is a different provider whose
+                    request shape differs (e.g. gpt-audio needs modalities=['text'])
     endpoint      : 'chat' (default) or 'embeddings'
     **openai_kwargs: forwarded to the OpenAI SDK call (messages=, input=, ...)
 
@@ -178,7 +181,8 @@ def call_llm(stage, model, *, call_id=None, turn_index=None, fallback_model=None
 
     if fallback_model:
         response2, trace2, error2 = _attempt(
-            client, endpoint, stage, fallback_model, 2, call_id, turn_index, openai_kwargs
+            client, endpoint, stage, fallback_model, 2, call_id, turn_index,
+            {**openai_kwargs, **(fallback_kwargs or {})},
         )
         if error2 is None:
             return response2, trace2
