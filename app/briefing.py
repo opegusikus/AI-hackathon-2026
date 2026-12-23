@@ -89,7 +89,7 @@ def _empty_brief(call_id: str, status: str) -> dict:
     return {
         "call_id": call_id, "status": status, "summary": None,
         "caller_name": None, "callback_phone": None, "urgency": None,
-        "category": None, "notes": None, "flagged": False,
+        "category": None, "notes": None, "flagged": False, "ai_failed": False,
     }
 
 
@@ -102,7 +102,7 @@ def _no_data_brief(call_id: str) -> dict:
         "call_id": call_id, "status": "no_data",
         "summary": "お客様の発話が記録されていません（応答なし、または通話がすぐに終了しました）。",
         "caller_name": None, "callback_phone": None, "urgency": "none",
-        "category": None, "notes": None, "flagged": False,
+        "category": None, "notes": None, "flagged": False, "ai_failed": False,
     }
 
 
@@ -186,6 +186,70 @@ def generate(call_id: str) -> dict:
         return brief
 
     outcome = "escalated" if any(t["escalated"] for t in turns) else "resolved"
+    category = None
+    brief = None
+    try:
+        brief = _ai_brief(call_id, turns, caller_blob)
+        category = brief["category"]
+    except Exception as e:  # noqa: BLE001 — the ticket must survive any briefing failure
+        print(f"[briefing] AI summary failed for call {call_id}: {type(e).__name__}: {e}", flush=True)
+        brief = _degraded_brief(call_id, turns, caller_blob)
+        _persist(brief)
+    finally:
+        # Always close the call, even if the degraded path itself blew up:
+        # an open call (ended_at NULL) never reaches the operator board, and
+        # the caller has already been told a human will call back.
+        ledger.end_call(call_id, outcome=outcome, category=category)
+
+    if brief["status"] == "ok" and not brief["caller_name"] and not brief["callback_phone"]:
+        # Nothing actionable at all — no name AND no phone, so an operator
+        # can't call back on this. A phone number alone is still actionable
+        # (the whole point of a callback), so it must NOT trigger this: a
+        # name-only gap belongs in 新着, not アーカイブ. A degraded card is
+        # never archived — nobody (human or AI) has actually read it yet.
+        ledger.set_review_status(call_id, "archived")
+    return brief
+
+
+def _persist(brief: dict) -> None:
+    ledger.save_briefing(
+        brief["call_id"], summary=brief["summary"], caller_name=brief["caller_name"],
+        callback_phone=brief["callback_phone"], urgency=brief["urgency"],
+        notes=brief["notes"], flagged=brief["flagged"], ai_failed=brief["ai_failed"],
+    )
+
+
+_DEGRADED_SUMMARY = "AI要約の生成に失敗しました。通話記録を直接確認してください。"
+
+
+def _degraded_brief(call_id: str, turns, caller_blob: str) -> dict:
+    """Fallback card when the briefing model is unreachable or errors out.
+    Built only from what is already known without an LLM: the caller's own
+    words (stored turns), the slots the live pipeline gathered during the
+    call, and the deterministic urgency-keyword check. Flagged ai_failed so
+    the operator knows no AI read this transcript."""
+    state = pipeline.peek_state(call_id) or {}
+    slots = state.get("slots", {}) or {}
+    excerpt = " / ".join(
+        (t["caller_text"] or "").strip() for t in turns if (t["caller_text"] or "").strip()
+    )
+    return {
+        "call_id": call_id,
+        "status": "degraded",
+        "summary": _DEGRADED_SUMMARY,
+        "caller_name": _sanitize_text(slots.get("name"), 40),
+        "callback_phone": _resolve_callback_phone(state, None),
+        "urgency": "high" if _has_urgent_keywords(caller_blob) else "normal",
+        "category": None,
+        "notes": _sanitize_text(f"お客様の発言（AI未要約）: {excerpt}", 400),
+        "flagged": False,
+        "ai_failed": True,
+    }
+
+
+def _ai_brief(call_id: str, turns, caller_blob: str) -> dict:
+    """The normal path: guard screen + briefing LLM, persisted. Raises on any
+    LLM/transport failure; generate() turns that into a degraded card."""
     transcript = _build_transcript(turns)
 
     # Second, independent screen — guard.screen() already ran per-turn live,
@@ -211,10 +275,12 @@ def generate(call_id: str) -> dict:
         max_tokens=800,
     )
     text = resp.choices[0].message.content or ""
-    try:
-        data = _extract_json(text)
-    except (ValueError, json.JSONDecodeError):
-        data = {}
+    # An empty or unparseable answer is a failure, not a blank card: a blank
+    # card has no name/phone and would be auto-archived off the board. Raising
+    # here sends generate() down the degraded (ai_failed) path instead.
+    data = _extract_json(text)  # raises ValueError/JSONDecodeError
+    if not isinstance(data, dict) or not _sanitize_text(data.get("summary"), 300):
+        raise ValueError("briefing response has no usable summary")
 
     urgency = _validate_urgency(data.get("urgency"))
     if urgency != "high" and _has_urgent_keywords(caller_blob):
@@ -234,18 +300,8 @@ def generate(call_id: str) -> dict:
         "category": category,
         "notes": notes,
         "flagged": flagged,
+        "ai_failed": False,
     }
 
-    ledger.save_briefing(
-        call_id, summary=brief["summary"], caller_name=brief["caller_name"],
-        callback_phone=brief["callback_phone"], urgency=brief["urgency"],
-        notes=brief["notes"], flagged=brief["flagged"],
-    )
-    ledger.end_call(call_id, outcome=outcome, category=category)
-    if not brief["caller_name"] and not brief["callback_phone"]:
-        # Nothing actionable at all — no name AND no phone, so an operator
-        # can't call back on this. A phone number alone is still actionable
-        # (the whole point of a callback), so it must NOT trigger this: a
-        # name-only gap belongs in 新着, not アーカイブ.
-        ledger.set_review_status(call_id, "archived")
+    _persist(brief)
     return brief
